@@ -53,7 +53,7 @@ App 有内网测试版和正式版两种构建，服务器地址在 `apps/mobile
 | 十神、藏干、纳音、五行计数 | 标准表 | 已完成 |
 | 大运 | 阳男阴女顺排，三天折一年 | 已完成 |
 | 历史时区与夏令时 | IANA 时区库（例如中国 1986–1991 年夏令时） | 已完成 |
-| 节气时刻 | 默认 Meeus 低精度太阳模型，误差约 3–8 分钟 | **需替换** |
+| 节气时刻 | astronomy-engine（VSOP87，含光行差与章动）；模块初始化时指定为默认 provider，可用 `setSunLongitudeProvider()` 替换 | 已完成（586 例独立金标准、1916–2051 年，实测最大偏差 44.51 秒、平均 13.50 秒，样本均 ≤1 分钟；金标准来自 JPL DE440s + Skyfield） |
 | 泰式生日星期 | 8 类，周三分昼夜，日出前算前一天（可选） | 已完成 |
 | ทักษา | 标准八宫排法、字母组、กาลกิณี；每日幸运色、按生日星期的每日运势 | 已完成 |
 | 泰国阴历 | สุริยยาตร์ 传统算法；已用官方公布的 2025、2026 年全部วันพระ验证 | 已完成 |
@@ -63,7 +63,7 @@ App 有内网测试版和正式版两种构建，服务器地址在 `apps/mobile
 | 手机号分析 | 后 7 位 6 个数字对、总和；含义取 31 个泰国来源的多数说法，记录各条认同票数 | 已完成（通行说法） |
 | 配对 | 生肖六合/三合/冲/害 + ทักษา 落宫 | 已完成 |
 
-**阶段 0 验收门槛**：通过 `setSunLongitudeProvider()` 接入 astronomy-engine（MIT）或 Swiss Ephemeris，把 `packages/core/test/astro.test.ts` 的容差从 20 分钟收紧到 1 分钟，并把金标准测试集扩充到 500 例以上。
+**阶段 0 验收门槛**：已达成。模块初始化时将 astronomy-engine（MIT）指定为默认太阳黄经 provider（可通过 `setSunLongitudeProvider()` 替换），`packages/core/test/astro.test.ts` 容差已收紧到 1 分钟：保留原有 14 条公布时刻参考，并新增 586 例独立金标准测试（1916–2051 年，覆盖全部 24 节气、闰年及近午夜边界，实测最大偏差 44.51 秒，586 个样本均 ≤1 分钟）。夹具为 `packages/core/test/fixtures/solar-terms-golden.json`，由 `scripts/generate-solar-terms-golden.py` 基于 JPL DE440s 星历 + Skyfield 在开发期离线生成；Python 与星历数据仅用于开发期生成夹具，CI 不运行该脚本，只通过 `pnpm --filter "./packages/**" test`（见 `.github/workflows/ci.yml`）离线运行夹具测试验证。
 
 ## 部署
 

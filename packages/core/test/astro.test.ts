@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
   SOLAR_TERMS,
   equationOfTimeMinutes,
@@ -35,6 +36,21 @@ const REFERENCE: { year: number; term: SolarTermName; utc: string }[] = [
 /** 阶段 0 验收门槛：与公布值相差不超过 1 分钟（参考值本身四舍五入到分钟） */
 const TOLERANCE_MINUTES = 1;
 
+/**
+ * 独立金标准夹具：JPL DE440s 星历 + Skyfield 计算的节气时刻（与 astronomy-engine 无关）。
+ * 由 scripts/generate-solar-terms-golden.py 离线生成，CI 只读取夹具。
+ */
+interface GoldenFixture {
+  source: string;
+  yearRange: [number, number];
+  count: number;
+  entries: [year: number, term: SolarTermName, utc: string][];
+}
+
+const GOLDEN = JSON.parse(
+  readFileSync(new URL('./fixtures/solar-terms-golden.json', import.meta.url), 'utf8'),
+) as GoldenFixture;
+
 test('默认使用高精度模型', () => {
   assert.equal(sunLongitudeProviderName(), 'astronomy-engine');
 });
@@ -47,6 +63,34 @@ test('节气时刻与公布值相差不超过 1 分钟', () => {
     assert.ok(Math.abs(diffMin) <= TOLERANCE_MINUTES, `${ref.year} ${ref.term} 误差 ${diffMin.toFixed(2)} 分钟`);
   }
   console.log('节气误差（分钟）：' + report.join('，'));
+});
+
+test('独立金标准节气测试集（500 例以上）与 astronomy-engine 偏差不超过 1 分钟', () => {
+  assert.ok(GOLDEN.entries.length >= 500, `金标准仅 ${GOLDEN.entries.length} 例`);
+  assert.equal(GOLDEN.count, GOLDEN.entries.length);
+  assert.equal(new Set(GOLDEN.entries.map(([, term]) => term)).size, SOLAR_TERMS.length, '金标准未覆盖全部 24 节气');
+
+  let maxAbsSec = 0;
+  let maxCase = '';
+  let sumAbsSec = 0;
+  for (const [year, term, utc] of GOLDEN.entries) {
+    const diffSec = (solarTermUtc(year, term) - Date.parse(utc)) / 1000;
+    const absSec = Math.abs(diffSec);
+    if (absSec > maxAbsSec) {
+      maxAbsSec = absSec;
+      maxCase = `${year} ${term} ${diffSec >= 0 ? '+' : ''}${diffSec.toFixed(2)} 秒`;
+    }
+    sumAbsSec += absSec;
+    assert.ok(
+      absSec <= TOLERANCE_MINUTES * 60,
+      `${year} ${term} 误差 ${diffSec.toFixed(2)} 秒，超过 ${TOLERANCE_MINUTES} 分钟`,
+    );
+  }
+  const avgAbsSec = sumAbsSec / GOLDEN.entries.length;
+  console.log(
+    `金标准节气（${GOLDEN.entries.length} 例，${GOLDEN.yearRange[0]}–${GOLDEN.yearRange[1]} 年，${GOLDEN.source}）：` +
+      `最大偏差 ${maxAbsSec.toFixed(2)} 秒（${maxCase}），平均绝对偏差 ${avgAbsSec.toFixed(2)} 秒`,
+  );
 });
 
 test('交叉校验：1900–2100 年与独立的 Meeus 模型相差不超过 15 分钟', () => {
