@@ -13,8 +13,8 @@
 - [ ] 确认 GitHub 仓库 Variables 已配置：
   - `LAN_URL`：内网测试版地址，例如 `http://192.168.1.100:3000`
   - `PROD_URL`：正式版地址，例如 `https://你的域名`
-- [ ] 确认正式服务器 `.env` 已填写：`LUCKY_IMAGE=ghcr.io/<你的 GitHub 用户名>/lucky`、`LUCKY_TAG=prod`、`SITE_DOMAIN`、`BETTER_AUTH_SECRET`、`POSTGRES_PASSWORD`、`GOOGLE_CLIENT_ID/SECRET`、`LINE_CLIENT_ID/SECRET`
-- [ ] 确认镜像标签与实际推送一致：工作流推送 `ghcr.io/<owner>/<repo>:prod`、`:vX.Y.Z`、`:prod-<sha7>`（当前仓库 `<repo>` 为 `lucky`，owner 小写）
+- [ ] 确认正式服务器 `.env` 已填写：`LUCKY_IMAGE=ghcr.io/<GITHUB_REPO_OWNER>/lucky`（`<GITHUB_REPO_OWNER>` 为仓库所有者小写，与工作流推送地址一致）、`LUCKY_TAG=prod`、`SITE_DOMAIN`、`BETTER_AUTH_SECRET`、`POSTGRES_PASSWORD`、`GOOGLE_CLIENT_ID/SECRET`、`LINE_CLIENT_ID/SECRET`
+- [ ] 确认镜像标签与实际推送一致：工作流推送 `ghcr.io/<GITHUB_REPO_OWNER>/<repo>:prod`、`:vX.Y.Z`、`:prod-<sha7>`（当前仓库 `<repo>` 为 `lucky`，`<GITHUB_REPO_OWNER>` 小写）
 - [ ] 创建工作流推送的版本标签（由有权限的人在合入后执行）：
 
   ```bash
@@ -28,7 +28,7 @@
 ## 2. 正式镜像构建验证
 
 - [ ] 打开 GitHub **Actions** → **构建正式版镜像**，确认由 `vX.Y.Z` 标签触发且绿色通过
-- [ ] 在 Actions 日志中确认镜像地址为 `ghcr.io/<owner>/lucky`，标签包含 `prod`、`vX.Y.Z`、`prod-<sha7>`
+- [ ] 在 Actions 日志中确认镜像地址为 `ghcr.io/<GITHUB_REPO_OWNER>/lucky`，标签包含 `prod`、`vX.Y.Z`、`prod-<sha7>`
 - [ ] 在 GitHub Packages（或个人凭据）确认镜像已推送且包含 `linux/amd64`、`linux/arm64`
 - [ ] 服务器上拉取并重启：
 

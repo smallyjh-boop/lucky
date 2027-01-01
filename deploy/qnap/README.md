@@ -31,12 +31,11 @@
    - `LUCKY_IMAGE=ghcr.io/<GITHUB_REPO_OWNER>/lucky`（小写，填仓库所有者个人或组织名，或直接填工作流实际推送地址；当仓库归属组织或他人时不要写成操作者用户名）
    - `LUCKY_TAG=staging`
    - 检查 `DOCKER_CONFIG_JSON` 路径（未设置时 compose 默认挂载 `/share/Container/lucky-staging/.docker/config.json`）
-3. **确认 `ghcr.io` 登录与拉取权限，并保证凭据路径与 watchtower 挂载一致**：确认所用 GitHub classic PAT 具备 `read:packages` 权限且对目标镜像包可读；将 `DOCKER_CONFIG` 指向 `.env` 中 `DOCKER_CONFIG_JSON` 所在目录后再登录，使生成的 `config.json` 与 watchtower 挂载路径完全一致（若 `DOCKER_CONFIG_JSON` 使用了自定义文件名，登录完成后请将生成的 `config.json` 显式复制到 `DOCKER_CONFIG_JSON` 指定路径）：
+3. **确认 `ghcr.io` 登录与拉取权限，并保证凭据路径与 watchtower 挂载一致**：确认所用 GitHub classic PAT 具备 `read:packages` 权限且对目标镜像包可读；先通过 `docker compose config` 确认 `watchtower` 实际挂载到 `/config.json` 的宿主机路径（默认 `/share/Container/lucky-staging/.docker/config.json`），将 `DOCKER_CONFIG` 设为该宿主机文件所在目录后再登录，确保生成的 `config.json` 与 watchtower 挂载的是同一路径（若解析出的宿主机文件名不是 `config.json`，登录完成后请将生成的 `config.json` 复制到该目标文件，或将 `DOCKER_CONFIG_JSON` 指向新生成的 `config.json`）：
    ```bash
    cd /share/Container/lucky-staging
-   DOCKER_CONFIG_JSON=$(grep -E '^DOCKER_CONFIG_JSON=' .env | cut -d= -f2-)
-   DOCKER_CONFIG_JSON=${DOCKER_CONFIG_JSON:-/share/Container/lucky-staging/.docker/config.json}
-   export DOCKER_CONFIG="$(dirname "$DOCKER_CONFIG_JSON")"
+   docker compose config   # 以解析出的 watchtower 挂载到 /config.json 的宿主机实际路径为准
+   export DOCKER_CONFIG=/share/Container/lucky-staging/.docker   # 替换为上面解析出的宿主机凭据文件所在目录
    mkdir -p "$DOCKER_CONFIG"
    docker login ghcr.io -u <GITHUB_USERNAME>   # 填持有 PAT 的登录用户名，与镜像命名空间 <GITHUB_REPO_OWNER> 区分
    ```

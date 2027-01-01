@@ -31,7 +31,7 @@ Lucky 分两套环境，都**不需要 Cloudflare 隧道或任何内网穿透**�
 
 ## 准备：GitHub 仓库变量、Secrets 与部署位置
 
-镜像工作流统一推送到 `ghcr.io/<owner>/<repo>`（当前仓库即 `ghcr.io/<你的 GitHub 用户名>/lucky`，用户名会转成小写），compose 里的 `LUCKY_IMAGE` 必须与它一致。
+镜像工作流统一推送到 `ghcr.io/<GITHUB_REPO_OWNER>/<repo>`（当前仓库即 `ghcr.io/<GITHUB_REPO_OWNER>/lucky`，`<GITHUB_REPO_OWNER>` 为仓库所有者个人或组织名、全小写），compose 里的 `LUCKY_IMAGE` 必须与它一致。
 
 | 类型 | 名称 | 在哪里配置 | 用途 |
 | --- | --- | --- | --- |
@@ -44,8 +44,8 @@ Lucky 分两套环境，都**不需要 Cloudflare 隧道或任何内网穿透**�
 
 | 环境 | 主机与路径 | 服务器侧 `.env` 关键变量 |
 | --- | --- | --- |
-| 内网测试版 | NAS `/share/Container/lucky-staging` | `LUCKY_IMAGE=ghcr.io/<你的 GitHub 用户名>/lucky`、`LUCKY_TAG=staging`、`NEXT_PUBLIC_SITE_URL`、`DOCKER_CONFIG_JSON` |
-| 正式版 | 云服务器 `/opt/lucky` | `LUCKY_IMAGE=ghcr.io/<你的 GitHub 用户名>/lucky`、`LUCKY_TAG=prod` 或版本标签、`SITE_DOMAIN`、`BETTER_AUTH_SECRET`、Google/LINE 密钥 |
+| 内网测试版 | NAS `/share/Container/lucky-staging` | `LUCKY_IMAGE=ghcr.io/<GITHUB_REPO_OWNER>/lucky`、`LUCKY_TAG=staging`、`NEXT_PUBLIC_SITE_URL`、`DOCKER_CONFIG_JSON` |
+| 正式版 | 云服务器 `/opt/lucky` | `LUCKY_IMAGE=ghcr.io/<GITHUB_REPO_OWNER>/lucky`、`LUCKY_TAG=prod` 或版本标签、`SITE_DOMAIN`、`BETTER_AUTH_SECRET`、Google/LINE 密钥 |
 
 > 如果以后新增 SSH 自动部署，再按需增加 `DEPLOY_HOST`、`DEPLOY_USER`、`DEPLOY_PATH`、`SSH_PRIVATE_KEY` 等 Variables/Secrets；当前手工部署不需要。
 
@@ -63,7 +63,7 @@ Lucky 分两套环境，都**不需要 Cloudflare 隧道或任何内网穿透**�
    - Name：`LAN_URL`
    - Value：`http://192.168.1.100:3000`（不要以 `/` 结尾）
    - 以前设过 `STAGING_URL` 的可以删掉
-2. **Actions** → 左侧 **构建测试版镜像** → **Run workflow**，等绿色对勾（约 3 分钟）。工作流会推送 `ghcr.io/<你的 GitHub 用户名>/lucky:staging` 和 `:<commit-sha>` 标签
+2. **Actions** → 左侧 **构建测试版镜像** → **Run workflow**，等绿色对勾（约 3 分钟）。工作流会推送 `ghcr.io/<GITHUB_REPO_OWNER>/lucky:staging` 和 `:<commit-sha>` 标签
 
 ## 1.3 NAS 准备
 
@@ -87,7 +87,7 @@ vi .env
 
 | 变量 | 填什么 |
 | --- | --- |
-| `LUCKY_IMAGE` | `ghcr.io/<你的 GitHub 用户名>/lucky`（用户名小写，与工作流推送地址一致） |
+| `LUCKY_IMAGE` | `ghcr.io/<GITHUB_REPO_OWNER>/lucky`（仓库所有者小写，与工作流推送地址一致；当仓库归属组织或他人时不要写成个人登录用户名） |
 | `LUCKY_TAG` | `staging`（保持默认） |
 | `POSTGRES_PASSWORD` | 执行 `openssl rand -hex 24` 生成 |
 | `NEXT_PUBLIC_SITE_URL` | `http://192.168.1.100:3000`，与 `LAN_URL` 相同 |
@@ -105,7 +105,7 @@ vi .env
 ```bash
 cd /share/Container/lucky-staging
 export DOCKER_CONFIG=/share/Container/lucky-staging/.docker
-docker login ghcr.io -u <你的 GitHub 用户名>     # Password 填准备阶段的令牌
+docker login ghcr.io -u <GITHUB_USERNAME>     # 填持有 PAT 的登录用户名（与镜像命名空间 <GITHUB_REPO_OWNER> 区分），Password 填准备阶段的令牌
 docker compose pull
 docker compose up -d
 docker compose ps
@@ -193,7 +193,7 @@ nano .env
 | 变量 | 填什么 |
 | --- | --- |
 | `SITE_DOMAIN` | `你的域名`（不带 https 和 www） |
-| `LUCKY_IMAGE` | `ghcr.io/<你的 GitHub 用户名>/lucky`（用户名小写，与工作流推送地址一致） |
+| `LUCKY_IMAGE` | `ghcr.io/<GITHUB_REPO_OWNER>/lucky`（仓库所有者小写，与工作流推送地址一致；当仓库归属组织或他人时不要写成个人登录用户名） |
 | `LUCKY_TAG` | `prod`，回滚时改成版本号 |
 | `POSTGRES_PASSWORD` | `openssl rand -hex 24` 生成 |
 | `BETTER_AUTH_SECRET` | `openssl rand -base64 32` 生成，**不要和内网版相同，上线后不要再改**（改了所有人会被登出） |
@@ -203,7 +203,7 @@ nano .env
 启动：
 
 ```bash
-docker login ghcr.io -u <你的 GitHub 用户名>     # Password 填准备阶段的令牌
+docker login ghcr.io -u <GITHUB_USERNAME>     # 填持有 PAT 的登录用户名（与镜像命名空间 <GITHUB_REPO_OWNER> 区分），Password 填准备阶段的令牌
 docker compose pull
 docker compose up -d
 docker compose logs -f caddy                     # 看到 certificate obtained successfully 即证书申请成功，Ctrl+C 退出
@@ -314,7 +314,7 @@ App 内的 LINE/Google 登录和订阅支付会在后续版本加入，复用正
 | 只有自己能用 LINE 登录 | 渠道还是 Developing：在 Roles 加测试人员，或切换为 Published |
 | Google 显示无法登录 | 账号没加到“受众 → 测试用户”，或应用还没发布 |
 | 内网版 App 显示 offline | 手机没连同一个 Wi-Fi；iPhone 没允许“本地网络”；EAS `preview` 环境的 `EXPO_PUBLIC_API_URL`（或本地 `.env`）没填当前 NAS 的 IP |
-| 构建镜像报错镜像名无效 | 检查 `LUCKY_IMAGE` 是否为 `ghcr.io/<小写用户名>/lucky`，与工作流推送地址一致 |
+| 构建镜像报错镜像名无效 | 检查 `LUCKY_IMAGE` 是否为 `ghcr.io/<GITHUB_REPO_OWNER>/lucky`（仓库所有者小写），与工作流推送地址一致 |
 
 ## 安全要点
 
