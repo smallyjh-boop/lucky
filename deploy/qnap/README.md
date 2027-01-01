@@ -11,7 +11,7 @@
 ## 步骤摘要
 
 1. 路由器里给 NAS 固定 IP，例如 `192.168.1.100`
-2. GitHub 仓库 → Settings → Secrets and variables → Actions → Variables：添加 `LAN_URL` = `http://192.168.1.100:3000`（或 `gh variable set LAN_URL --body http://192.168.1.100:3000`），然后手动运行一次“构建测试版镜像”。未配置时工作流不会失败，会打印 warning 并回退使用该示例默认值，仅影响构建期站点 URL（canonical/sitemap 等），运行时登录/跳转由 `.env` 的 `BETTER_AUTH_URL` 等运行时配置决定；NAS 实际 IP 不同时仍建议配置
+2. GitHub 仓库 → Settings → Secrets and variables → Actions → Variables：添加 `LAN_URL` = `http://192.168.1.100:3000`（或 `gh variable set LAN_URL --body http://192.168.1.100:3000`），然后手动运行一次“构建测试版镜像”。未配置时工作流不会失败，会打印 warning 并回退使用该示例默认值，仅影响构建期站点 URL（canonical/sitemap 等）；运行时登录/跳转由 `deploy/qnap/docker-compose.yml` 通过 `.env` 中的 `NEXT_PUBLIC_SITE_URL` 自动赋值给 `BETTER_AUTH_URL`（不要在 QNAP `.env` 中单独配置 `BETTER_AUTH_URL`，否则会被 compose 的 `environment` 覆盖失效）。NAS 实际 IP 不同时仍建议配置
 3. 在 GitHub 生成只读拉镜像令牌（classic PAT，仅 `read:packages`）；NAS 会用它在 `docker login ghcr.io`
 4. NAS 安装 Container Station 3.x，开启 SSH
 5. 建目录 `/share/Container/lucky-staging`，放入本目录的 `docker-compose.yml` 和 `.env.example`，复制为 `.env` 并填写

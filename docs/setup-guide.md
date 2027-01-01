@@ -64,7 +64,7 @@ Lucky 分两套环境，都**不需要 Cloudflare 隧道或任何内网穿透**�
    - Value：`http://192.168.1.100:3000`（不要以 `/` 结尾）
    - 以前设过 `STAGING_URL` 的可以删掉
    - 也可以用命令行设置：`gh variable set LAN_URL --body http://192.168.1.100:3000`
-   - 未配置 `LAN_URL` 时“构建测试版镜像”不会失败，而是在日志中打印 warning，并回退使用示例默认值 `http://192.168.1.100:3000`；该值仅用于构建期站点 URL（canonical、hreflang、sitemap、robots 等），运行时登录/跳转由部署环境的 `BETTER_AUTH_URL` 等运行时配置决定。NAS 实际 IP 不是这个时仍建议配置，避免构建期站点 URL 指向示例地址
+   - 未配置 `LAN_URL` 时“构建测试版镜像”不会失败，而是在日志中打印 warning，并回退使用示例默认值 `http://192.168.1.100:3000`；该值仅用于构建期站点 URL（canonical、hreflang、sitemap、robots 等），运行时登录/跳转由 `deploy/qnap/docker-compose.yml` 通过 `.env` 中的 `NEXT_PUBLIC_SITE_URL` 自动赋值给 `BETTER_AUTH_URL`（不要在 QNAP `.env` 中单独配置 `BETTER_AUTH_URL`，否则会被 compose 的 `environment` 覆盖失效）。NAS 实际 IP 不是这个时仍建议配置，避免构建期站点 URL 指向示例地址
 2. **Actions** → 左侧 **构建测试版镜像** → **Run workflow**，等绿色对勾（约 3 分钟）。工作流会推送 `ghcr.io/<GITHUB_REPO_OWNER>/lucky:staging` 和 `:<commit-sha>` 标签
 
 ## 1.3 NAS 准备
@@ -304,8 +304,8 @@ App 内的 LINE/Google 登录和订阅支付会在后续版本加入，复用正
 | 现象 | 原因和解决 |
 | --- | --- |
 | 内网打不开网站 | 电脑/手机要连同一个局域网；`docker compose ps` 看 web 是否 running |
-| 内网版页面里的链接、canonical 或 sitemap 是 `localhost` 或旧 IP | `LAN_URL` 没设（此时工作流日志有 warning 并回退到 `http://192.168.1.100:3000`，影响构建期站点 URL）或 IP 变了：配置/修改仓库变量 `LAN_URL` 后重新运行“构建测试版镜像”；运行时登录/跳转地址以 NAS `.env` 的 `BETTER_AUTH_URL`/`NEXT_PUBLIC_SITE_URL` 为准 |
-| 内网版测试账号登录后又回到登录页 | 访问地址和 NAS `.env` 的 `BETTER_AUTH_URL`（默认取 `NEXT_PUBLIC_SITE_URL`）不一致（例如用了主机名），改用 IP 访问并确保 `.env` 中地址与访问地址一致 |
+| 内网版页面里的链接、canonical 或 sitemap 是 `localhost` 或旧 IP | `LAN_URL` 没设（此时工作流日志有 warning 并回退到 `http://192.168.1.100:3000`，影响构建期站点 URL）或 IP 变了：配置/修改仓库变量 `LAN_URL` 后重新运行“构建测试版镜像”；运行时登录/跳转地址由 `deploy/qnap/docker-compose.yml` 读取 NAS `.env` 的 `NEXT_PUBLIC_SITE_URL` 自动赋值给 `BETTER_AUTH_URL`（不要在 QNAP `.env` 中单独配置 `BETTER_AUTH_URL`，否则会被 compose `environment` 覆盖失效） |
+| 内网版测试账号登录后又回到登录页 | 访问地址和 NAS `.env` 的 `NEXT_PUBLIC_SITE_URL` 不一致（例如用了主机名）；`deploy/qnap/docker-compose.yml` 会通过 `NEXT_PUBLIC_SITE_URL` 自动覆盖 `BETTER_AUTH_URL`，请改用 IP 访问并确保 `.env` 中 `NEXT_PUBLIC_SITE_URL` 与访问地址一致（不要单独配置 `BETTER_AUTH_URL`） |
 | 测试账号注册失败 | 密码少于 8 位，或这个邮箱已经注册过 |
 | `docker compose pull` 报 `unauthorized` | NAS 上没先 `export DOCKER_CONFIG=...` 再登录；或令牌没有 `read:packages` 权限 |
 | 重启 NAS 后不自动更新 | 检查 `/share/Container/lucky-staging/.docker/config.json` 是否存在，不存在就重新登录 |

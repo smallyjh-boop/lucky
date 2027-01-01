@@ -10,7 +10,7 @@
 
 - [ ] 版本号取自 `apps/mobile/app.config.ts` 的 `version` 与 `apps/mobile/package.json` 的 `version`（当前 `0.1.0`）；发版时同步更新为 `X.Y.Z`（例如 `0.2.0`）
 - [ ] 需要发版的改动已合并到 `main`，CI（`CI` 工作流：测试、typecheck、lint、构建、冒烟测试）全部通过
-- [ ] 确认 GitHub 仓库 Variables 已配置（**正式上线前必须配置**；未配置时工作流不会失败，但会打印 warning 并回退：`LAN_URL` 回退为 `http://192.168.1.100:3000`，`PROD_URL` 回退为占位地址 `https://lucky.example.com`。fallback 仅影响构建期生成的站点 URL（canonical、hreflang、sitemap、robots 等）；运行时登录/跳转由 `BETTER_AUTH_URL` 等运行时配置决定，正式 compose 通过 `SITE_DOMAIN` 设置 `BETTER_AUTH_URL`）：
+- [ ] 确认 GitHub 仓库 Variables 已配置（**正式上线前必须配置**；未配置时工作流不会失败，但会打印 warning 并回退：`LAN_URL` 回退为 `http://192.168.1.100:3000`，`PROD_URL` 回退为占位地址 `https://lucky.example.com`。fallback 仅影响构建期生成的站点 URL（canonical、hreflang、sitemap、robots 等）；运行时登录/跳转由 `BETTER_AUTH_URL` 等运行时配置决定，正式 compose 通过 `SITE_DOMAIN` 设置 `BETTER_AUTH_URL`，QNAP compose 通过 `NEXT_PUBLIC_SITE_URL` 自动赋值 `BETTER_AUTH_URL`，不要在 QNAP `.env` 中单独配置）：
   - `LAN_URL`：内网测试版地址，例如 `http://192.168.1.100:3000`
   - `PROD_URL`：正式版地址，例如 `https://你的域名`
   - 配置方式：仓库 **Settings** → **Secrets and variables** → **Actions** → **Variables**，或命令行 `gh variable set LAN_URL --body http://192.168.1.100:3000`、`gh variable set PROD_URL --body https://你的域名`
