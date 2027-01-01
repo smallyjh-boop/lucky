@@ -14,7 +14,7 @@ const isLan = variant === 'lan';
 
 const baseBundleId = (process.env.APP_BUNDLE_ID?.trim() || 'com.lucky.app').replace(/\.lan$/, '');
 const bundleId = isLan ? `${baseBundleId}.lan` : baseBundleId;
-const apiUrl = process.env.EXPO_PUBLIC_API_URL?.trim() || null;
+const apiUrl = process.env.EXPO_PUBLIC_API_URL?.trim();
 
 export default ({ config }: ConfigContext): ExpoConfig => ({
   ...config,
@@ -28,5 +28,5 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
   android: { package: bundleId },
   plugins: ['expo-router', ...(isLan ? ['./plugins/with-lan-http.js'] : [])],
   experiments: { typedRoutes: true },
-  extra: { variant, apiUrl },
+  extra: apiUrl ? { variant, apiUrl } : { variant },
 });
