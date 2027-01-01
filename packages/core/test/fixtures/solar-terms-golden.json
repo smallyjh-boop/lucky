@@ -1,10 +1,10 @@
 {
-  "source": "JPL DE440s planetary ephemeris via Skyfield 1.55+",
+  "source": "JPL DE440s planetary ephemeris via Skyfield 1.55+ (independent of astronomy-engine)",
   "referenceUrl": "https://naif.jpl.nasa.gov/pub/naif/generic_kernels/spk/planets/de440s.bsp",
-  "method": "Apparent geocentric solar ecliptic longitude of date (true ecliptic and equinox of date); Newton solve for each solar term longitude",
+  "method": "Apparent geocentric solar ecliptic longitude of date (true ecliptic and equinox of date); Newton solve for each solar term longitude; Skyfield UTC-to-TT conversion uses the leap-second table (not a Delta-T model)",
   "generatedBy": "scripts/generate-solar-terms-golden.py",
-  "precision": "UTC timestamps to milliseconds; DE440s/Skyfield solar position accurate to well under 1 second; independent of astronomy-engine",
-  "selection": "All 24 terms for selected years in 1916-2043 plus all terms within 2 minutes of midnight (UTC or UTC+8) in 1916-2051",
+  "precision": "UTC timestamps to milliseconds; DE440s/Skyfield solar position accurate to well under 1 second; pre-1972 and future UTC rely on extrapolation/leap-second assumptions (in 1916 UTC-UT1 was about 24 s), so residuals vs astronomy-engine reach tens of seconds",
+  "selection": "All 24 terms for selected years in 1916-2043 plus all terms within 2 minutes of midnight (UTC or UTC+8) in 1916-2051; only these 586 validated samples are within 60 s of astronomy-engine (max 44.51 s), not every term in 1916-2051 (e.g. 2051 Lixia is about 61.24 s)",
   "yearRange": [1916, 2051],
   "count": 586,
   "entries": [

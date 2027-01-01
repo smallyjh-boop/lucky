@@ -25,15 +25,21 @@ packages/core/test/fixtures/solar-terms-golden.json，内容确定可复现。
     包含闰年（如 1916、2000、2024）以及跨年附近的小寒/大寒/冬至等节气。
   - 额外加入 1916–2051 年所有“接近午夜”的节气：UTC 时间或北京时间距 00:00
     不足 2 分钟的边界用例，共 10 例（去重后）。
-  - 合计 586 例。选用 1916–2051 年是因为该区间内 astronomy-engine（VSOP87）
-    相对 DE440s 的偏差稳定小于 1 分钟；更早/更晚年份因天文算法截断项和 ΔT
-    外推模型差异会超过 1 分钟，不作为本验收夹具的年份范围。
+  - 合计 586 例。最终收录的 586 个样本经 packages/core/test/astro.test.ts 验证，
+    相对 astronomy-engine 最大偏差 44.51 秒，全部满足 <= 60 秒的测试容差。
+    注意：这并不是对 1916–2051 全区间所有节气的保证——该区间全量 3264 个节气中
+    仍有偏差超过 60 秒的样本（例如 2051 年立夏约 61.24 秒），更早/更晚年份的
+    偏差也会继续增大；因此夹具只收录上述已验证的完整年份与近午夜边界样本。
 
-精度说明：
+精度与时间尺度说明：
   - 输出 UTC 时间戳精确到毫秒。
-  - 太阳视黄经的历表/数值精度在角秒以下，对应时间误差约 1 秒量级；历史与未来
-    年份的 UTC 换算主要受 Skyfield 与 astronomy-engine 所用 ΔT 模型差异影响，
-    但仍远小于夹具测试的 60 秒容差。
+  - 太阳视黄经的历表/数值精度在角秒以下，对应时间误差约 1 秒量级。
+  - Skyfield 的 UTC→TT 转换依据闰秒表（不是 ΔT 模型）。1916 年早于现代闰秒表
+    的实际启用时间，其 UTC 属外推值（当时 UTC 与 UT1 约差 24 秒）；2051 年等
+    未来日期的 UTC 也依赖闰秒假设。
+  - 两组时刻的秒级偏差来源包括：UTC 外推/闰秒假设、历表与数值模型差异，以及
+    astronomy-engine 的 VSOP87 截断项和时间尺度处理差异；夹具收录样本仍均小于
+    60 秒容差。
 """
 
 from __future__ import annotations
@@ -73,7 +79,7 @@ TERMS = [
     ("冬至", 270),
 ]
 
-# 完整输出 24 节气的年份（均在 1916–2051 内、与 astronomy-engine 偏差 < 45 秒）。
+# 完整输出 24 节气的年份（这些年份的 24 个节气实测与 astronomy-engine 偏差 < 45 秒）。
 FULL_YEARS = [
     1916, 1923, 1932, 1936, 1940, 1948, 1950, 1958,
     1960, 1964, 1972, 1979, 1980, 1984, 1988, 1992,
@@ -162,12 +168,12 @@ def main() -> None:
 
     years = [entry[0] for entry in entries]
     metadata = {
-        "source": "JPL DE440s planetary ephemeris via Skyfield 1.55+",
+        "source": "JPL DE440s planetary ephemeris via Skyfield 1.55+ (independent of astronomy-engine)",
         "referenceUrl": "https://naif.jpl.nasa.gov/pub/naif/generic_kernels/spk/planets/de440s.bsp",
-        "method": "Apparent geocentric solar ecliptic longitude of date (true ecliptic and equinox of date); Newton solve for each solar term longitude",
+        "method": "Apparent geocentric solar ecliptic longitude of date (true ecliptic and equinox of date); Newton solve for each solar term longitude; Skyfield UTC-to-TT conversion uses the leap-second table (not a Delta-T model)",
         "generatedBy": "scripts/generate-solar-terms-golden.py",
-        "precision": "UTC timestamps to milliseconds; DE440s/Skyfield solar position accurate to well under 1 second; independent of astronomy-engine",
-        "selection": "All 24 terms for selected years in 1916-2043 plus all terms within 2 minutes of midnight (UTC or UTC+8) in 1916-2051",
+        "precision": "UTC timestamps to milliseconds; DE440s/Skyfield solar position accurate to well under 1 second; pre-1972 and future UTC rely on extrapolation/leap-second assumptions (in 1916 UTC-UT1 was about 24 s), so residuals vs astronomy-engine reach tens of seconds",
+        "selection": "All 24 terms for selected years in 1916-2043 plus all terms within 2 minutes of midnight (UTC or UTC+8) in 1916-2051; only these 586 validated samples are within 60 s of astronomy-engine (max 44.51 s), not every term in 1916-2051 (e.g. 2051 Lixia is about 61.24 s)",
         "yearRange": [min(years), max(years)],
         "count": len(entries),
     }
