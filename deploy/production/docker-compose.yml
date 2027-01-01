@@ -6,7 +6,9 @@ name: lucky-prod
 
 services:
   web:
-    image: ghcr.io/oct17b-stack/lucky-web:${LUCKY_TAG:-prod}
+    # 镜像名由 .env 的 LUCKY_IMAGE 指定，需与 GitHub Actions 推送的 ghcr.io/<owner>/lucky 一致；
+    # LUCKY_TAG 默认 prod，回滚时可改成版本标签（例如 v1.0.0）。
+    image: ${LUCKY_IMAGE:-ghcr.io/your-github-owner/lucky}:${LUCKY_TAG:-prod}
     restart: unless-stopped
     env_file: .env
     environment:

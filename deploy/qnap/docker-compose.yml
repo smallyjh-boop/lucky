@@ -7,7 +7,9 @@ name: lucky-staging
 
 services:
   web:
-    image: ghcr.io/oct17b-stack/lucky-web:staging
+    # 镜像名由 .env 的 LUCKY_IMAGE 指定，需与 GitHub Actions 推送的 ghcr.io/<owner>/lucky 一致；
+    # 标签用 LUCKY_TAG 指定，默认 staging（正式回滚见 deploy/production）。
+    image: ${LUCKY_IMAGE:-ghcr.io/your-github-owner/lucky}:${LUCKY_TAG:-staging}
     restart: unless-stopped
     env_file: .env
     environment:
