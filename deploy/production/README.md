@@ -10,7 +10,7 @@
 2. 域名 DNS：`@` 和 `www` 的 A 记录指向服务器 IP
 3. 服务器安全组/防火墙只开 22、80、443
 4. 安装 Docker：`curl -fsSL https://get.docker.com | sh`
-5. GitHub 仓库变量 `PROD_URL` = `https://你的域名`，运行“构建正式版镜像”（或推送 `v1.0.0` 这样的标签）；工作流会推送 `ghcr.io/<GITHUB_REPO_OWNER>/lucky:prod`、`v*` 标签与 `prod-<sha7>`（`<GITHUB_REPO_OWNER>` 即仓库所有者个人或组织名，小写），并在 `v*` 标签构建成功后自动创建同名 GitHub Release
+5. GitHub 仓库变量 `PROD_URL` = `https://你的域名`（Settings → Variables 或 `gh variable set PROD_URL --body https://你的域名`；正式上线前必须配置，未配置时工作流不会失败但会打印 warning 并回退使用占位地址 `https://lucky.example.com`，仅影响构建期站点 URL（canonical/sitemap 等），运行时登录/跳转由 `BETTER_AUTH_URL` 等运行时配置决定），运行“构建正式版镜像”（或推送 `v1.0.0` 这样的标签）；工作流会推送 `ghcr.io/<GITHUB_REPO_OWNER>/lucky:prod`、`v*` 标签与 `prod-<sha7>`（`<GITHUB_REPO_OWNER>` 即仓库所有者个人或组织名，小写），并在 `v*` 标签构建成功后自动创建同名 GitHub Release
 6. 服务器上建 `/opt/lucky`，放入本目录的 `docker-compose.yml`、`Caddyfile`、`.env.example`，复制为 `.env` 并填写
    - `LUCKY_IMAGE=ghcr.io/<GITHUB_REPO_OWNER>/lucky`（小写，填仓库所有者个人或组织名，必须与工作流实际推送地址一致，不要误填成操作者登录用户名）
    - `LUCKY_TAG=prod`（回滚时改成版本号）

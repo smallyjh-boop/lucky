@@ -1,7 +1,8 @@
 name: 构建测试版镜像
 
 # main 分支有更新或手动运行时构建内网测试版镜像（amd64 + arm64）并推送到 GitHub 镜像仓库，
-# NAS 上的 watchtower 会自动拉取。网址用仓库变量 LAN_URL（例如 http://192.168.1.100:3000）。
+# NAS 上的 watchtower 会自动拉取。网址优先使用仓库变量 LAN_URL（例如 http://192.168.1.100:3000）；
+# 未配置时不会失败，会打印 warning 并回退到该示例默认值（正式使用前仍应配置 LAN_URL）。
 # 镜像名统一为 ghcr.io/<owner>/<repo>（当前仓库即 ghcr.io/<owner>/lucky），与 deploy/qnap 的 LUCKY_IMAGE 对应。
 on:
   push:
@@ -21,11 +22,17 @@ jobs:
   image:
     runs-on: ubuntu-latest
     steps:
-      - name: 检查内网网址
-        if: ${{ vars.LAN_URL == '' }}
+      - name: 解析构建网址
+        id: site
+        env:
+          LAN_URL: ${{ vars.LAN_URL }}
         run: |
-          echo "::error::请先在仓库 Settings → Secrets and variables → Actions → Variables 添加 LAN_URL，例如 http://192.168.1.100:3000"
-          exit 1
+          if [ -z "${LAN_URL}" ]; then
+            echo "::warning title=LAN_URL 未配置::未设置仓库变量 LAN_URL，已回退使用默认示例地址 http://192.168.1.100:3000 作为 NEXT_PUBLIC_SITE_URL；请在 Settings → Secrets and variables → Actions → Variables 配置 LAN_URL"
+          fi
+          site_url="${LAN_URL:-http://192.168.1.100:3000}"
+          echo "url=${site_url}" >> "$GITHUB_OUTPUT"
+          echo "NEXT_PUBLIC_SITE_URL=${site_url}"
       - uses: actions/checkout@v5
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
@@ -48,7 +55,7 @@ jobs:
           push: true
           build-args: |
             APP_ENV=lan
-            NEXT_PUBLIC_SITE_URL=${{ vars.LAN_URL }}
+            NEXT_PUBLIC_SITE_URL=${{ steps.site.outputs.url }}
           tags: |
             ${{ steps.image.outputs.name }}:staging
             ${{ steps.image.outputs.name }}:${{ github.sha }}
