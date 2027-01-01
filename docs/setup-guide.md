@@ -257,7 +257,7 @@ App 分两个版本，可以同时装在一部手机上：
 
 1. 注册 [Expo](https://expo.dev) 账号（免费）
 2. 电脑安装 Node.js 22.18+ 和 pnpm，然后 `npm install -g eas-cli`，`eas login`
-3. 在 `apps/mobile` 目录执行 `eas init`，把项目关联到你的 Expo 账号
+3. 在 `apps/mobile` 目录执行 `eas init`（或 `eas init --id <projectId>`），把项目关联到你的 Expo 账号；由于项目使用动态配置 `apps/mobile/app.config.ts`，CLI 无法自动写回 `projectId`，请按 [release-checklist.md](release-checklist.md#4-eas-签名构建外部人工步骤) 中的说明手工写入 `extra.eas.projectId`（推荐写入静态 `apps/mobile/app.json`，由 `app.config.ts` 自动合并保留）并用 `npx expo config --type public` 与 `eas project:info` 验证生效
 4. 配置 EAS 环境变量：`eas.json` 的三个 profile 分别对应 `development`、`preview`（内网测试版 `lan` 使用）、`production` 环境，API 地址不写死在仓库里。可在 expo.dev → 项目 → **Environment variables** 页面添加，或用命令行：
 
    ```bash

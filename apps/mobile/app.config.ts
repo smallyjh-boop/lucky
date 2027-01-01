@@ -13,7 +13,7 @@ export default ({ config }: ConfigContext): ExpoConfig => {
   const variant = process.env.APP_VARIANT === 'production' ? 'production' : 'lan';
   const isLan = variant === 'lan';
 
-  const baseBundleId = (process.env.APP_BUNDLE_ID?.trim() || 'com.lucky.app').replace(/\.lan$/, '');
+  const baseBundleId = process.env.APP_BUNDLE_ID?.trim() || 'com.lucky.app';
   const bundleId = isLan ? `${baseBundleId}.lan` : baseBundleId;
   const apiUrl = process.env.EXPO_PUBLIC_API_URL?.trim();
 
