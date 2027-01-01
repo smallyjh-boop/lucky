@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { getMessages } from '@lucky/content';
-import { listReadings, type SavedReading } from '@lucky/api';
+import { listReadingsPage, type SavedReadingListPage } from '@lucky/api';
 import { SavedReadings } from '@/components/SavedReadings';
 import { SignOutButton } from '@/components/SignOutButton';
 import { auth, isPlaceholderEmail } from '@/lib/auth';
@@ -26,12 +26,11 @@ export default async function MePage({ params }: Props) {
   if (!session) redirect(`/${locale}/login`);
   const { user } = session;
 
-  let readings: SavedReading[] = [];
-  let loadFailed = false;
+  let page: SavedReadingListPage | null = null;
   try {
-    readings = await listReadings(readingStore, user.id);
+    page = await listReadingsPage(readingStore, user.id);
   } catch {
-    loadFailed = true;
+    // The list offers a retry if the initial read failed.
   }
 
   return (
@@ -52,7 +51,7 @@ export default async function MePage({ params }: Props) {
         </div>
       </section>
       <h2>{t.savedCharts}</h2>
-      <SavedReadings locale={locale} m={m} initialReadings={readings} loadFailed={loadFailed} />
+      <SavedReadings key={user.id} locale={locale} m={m} initialPage={page} />
       <SignOutButton locale={locale} label={t.logout} />
     </article>
   );

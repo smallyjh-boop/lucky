@@ -45,6 +45,7 @@ export interface SavedReadingInput {
 export interface SavedReadingListResponse {
   readings: SavedReading[];
   nextOffset?: number | null;
+  hasMore?: boolean;
 }
 
 export interface SavedReadingListPage {
@@ -52,6 +53,7 @@ export interface SavedReadingListPage {
   limit: number;
   offset: number;
   nextOffset: number | null;
+  hasMore: boolean;
 }
 
 export interface SavedReadingResponse {
@@ -104,7 +106,7 @@ export interface MobileSessionResponse {
 
 /** 存盘数据访问接口：网站用 Drizzle + PostgreSQL 实现，测试用内存实现 */
 export interface ReadingStore {
-  /** 按创建时间倒序读取当前用户的一页记录；limit 由上层限制并有上限 */
+  /** 按 (created_at, id) 倒序读取当前用户的一页记录。 */
   list(userId: string, options: ReadingListOptions): Promise<SavedReading[]>;
   get(userId: string, id: string): Promise<SavedReading | null>;
   create(userId: string, input: SavedReadingInput): Promise<SavedReading>;
@@ -205,11 +207,23 @@ export async function listReadingsPage(
   query?: { get(name: string): string | null } | null,
 ): Promise<SavedReadingListPage> {
   const { limit, offset } = parseReadingListQuery(query);
-  // 多取一条用于判断是否还有下一页
-  const rows = await store.list(userId, { limit: limit + 1, offset });
+  const canAdvance = offset + limit <= SAVED_READING_LIST_MAX_OFFSET;
+  // Only look ahead when a subsequent offset is addressable.
+  const rows = await store.list(userId, { limit: limit + Number(canAdvance), offset });
   const readings = rows.slice(0, limit);
-  const nextOffset = rows.length > limit ? offset + limit : null;
-  return { readings, limit, offset, nextOffset };
+  const hasMore = canAdvance && rows.length > limit;
+  const nextOffset = hasMore ? offset + limit : null;
+  return { readings, limit, offset, hasMore, nextOffset };
+}
+
+/** A new row inserted on another device can shift an offset between requests. */
+export function appendReadingPage(current: SavedReading[], page: SavedReading[]): SavedReading[] {
+  const seen = new Set(current.map((reading) => reading.id));
+  return [...current, ...page.filter((reading) => {
+    if (seen.has(reading.id)) return false;
+    seen.add(reading.id);
+    return true;
+  })];
 }
 
 export async function listReadings(

@@ -1,7 +1,9 @@
 /**
  * 服务端接口通用的安全工具：受限请求体读取、同源校验、Cookie 解析、限流。
- * 纯 TypeScript（不依赖 Node crypto / Next），网站、测试都可以直接引用。
+ * 供 Node 服务端与测试使用。
  */
+import { timingSafeEqual } from 'node:crypto';
+import { isIP } from 'node:net';
 
 /** 普通 JSON 请求体上限（存盘 payload 本身限制 64K 字符，留出多字节编码余量） */
 export const JSON_BODY_LIMIT = 256 * 1024;
@@ -149,34 +151,44 @@ export interface RateLimitResult {
   remaining: number;
 }
 
-/** 固定时间窗限流器（按 key 独立计数，过期的桶会定期清理） */
+/** 固定时间窗限流器。容量不足时拒绝新 key，保留活跃桶的计数。 */
 export class FixedWindowRateLimiter {
   readonly limit: number;
   readonly windowMs: number;
+  private readonly maxBuckets: number;
   private readonly buckets = new Map<string, { count: number; resetAt: number }>();
+  private lastCheckedAt = -Infinity;
 
-  constructor(limit: number, windowMs: number) {
+  constructor(limit: number, windowMs: number, maxBuckets = 4096) {
+    if (!Number.isSafeInteger(maxBuckets) || maxBuckets < 1) throw new RangeError('Invalid bucket capacity');
     this.limit = Math.max(1, Math.floor(limit));
     this.windowMs = Math.max(1, Math.floor(windowMs));
+    this.maxBuckets = maxBuckets;
   }
 
   check(key: string, now: number = Date.now()): RateLimitResult {
-    if (this.buckets.size > 1024) {
-      for (const [bucketKey, bucket] of this.buckets) {
-        if (bucket.resetAt <= now) this.buckets.delete(bucketKey);
-      }
+    // Clamping backwards clock changes preserves expiry order.
+    now = this.lastCheckedAt = Math.max(now, this.lastCheckedAt);
+    let removed = 0;
+    for (const [oldestKey, oldest] of this.buckets) {
+      if (removed === 32 || oldest.resetAt > now) break;
+      this.buckets.delete(oldestKey);
+      removed += 1;
     }
     let bucket = this.buckets.get(key);
-    if (!bucket || bucket.resetAt <= now) {
+    if (bucket && bucket.resetAt <= now) {
+      this.buckets.delete(key);
+      bucket = undefined;
+    }
+    if (!bucket) {
+      if (this.buckets.size >= this.maxBuckets) {
+        return this.blocked(this.buckets.values().next().value!.resetAt, now);
+      }
       bucket = { count: 0, resetAt: now + this.windowMs };
       this.buckets.set(key, bucket);
     }
     if (bucket.count >= this.limit) {
-      return {
-        allowed: false,
-        retryAfterSeconds: Math.max(1, Math.ceil((bucket.resetAt - now) / 1000)),
-        remaining: 0,
-      };
+      return this.blocked(bucket.resetAt, now);
     }
     bucket.count += 1;
     return { allowed: true, retryAfterSeconds: 0, remaining: Math.max(0, this.limit - bucket.count) };
@@ -184,13 +196,38 @@ export class FixedWindowRateLimiter {
 
   reset(): void {
     this.buckets.clear();
+    this.lastCheckedAt = -Infinity;
+  }
+
+  private blocked(resetAt: number, now: number): RateLimitResult {
+    return { allowed: false, retryAfterSeconds: Math.max(1, Math.ceil((resetAt - now) / 1000)), remaining: 0 };
   }
 }
 
-/** 从反向代理请求头里取客户端 IP，只接受合法的 IP 字符，取不到时归入 unknown */
-export function clientIpFromHeaders(headers: { get(name: string): string | null }): string {
-  const forwarded = headers.get('x-forwarded-for');
-  const candidate = forwarded?.split(',')[0]?.trim() || headers.get('x-real-ip')?.trim() || '';
-  if (candidate && candidate.length <= 64 && /^[0-9a-fA-F:.]+$/.test(candidate)) return candidate;
-  return 'unknown';
+/**
+ * Route handlers have no peer socket address. The ingress authenticates itself
+ * with a server-only secret and must overwrite both headers on a private or encrypted hop.
+ */
+export function clientIpFromHeaders(
+  headers: { get(name: string): string | null },
+  trustedProxySecret?: string,
+): string {
+  if (!trustedProxySecret || !/^[A-Za-z0-9_-]{32,}$/.test(trustedProxySecret)) return 'unknown';
+  const proof = headers.get('x-lucky-proxy-secret');
+  if (!proof || proof.length !== trustedProxySecret.length) return 'unknown';
+  const supplied = Buffer.from(proof);
+  const expected = Buffer.from(trustedProxySecret);
+  if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) return 'unknown';
+
+  const ip = headers.get('x-lucky-client-ip') ?? '';
+  if (ip.length > 45 || ip.includes('%')) return 'unknown';
+  const version = isIP(ip);
+  if (version === 4) return ip;
+  if (version !== 6) return 'unknown';
+  const canonical = new URL(`http://[${ip}]`).hostname.slice(1, -1);
+  const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(canonical);
+  if (!mapped) return canonical;
+  const high = Number.parseInt(mapped[1]!, 16);
+  const low = Number.parseInt(mapped[2]!, 16);
+  return [high >> 8, high & 255, low >> 8, low & 255].join('.');
 }

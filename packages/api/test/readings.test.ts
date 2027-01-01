@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  appendReadingPage,
   deleteReading,
   getReading,
   isValidReadingId,
@@ -173,6 +174,7 @@ test('存盘列表分页：limit/offset 解析有默认值与上限，返回 nex
   const page1 = await listReadingsPage(store, 'user-a', new URLSearchParams('limit=2'));
   assert.deepEqual(page1.readings.map((r) => r.title), ['排盘 4', '排盘 3']);
   assert.equal(page1.nextOffset, 2);
+  assert.equal(page1.hasMore, true);
 
   const page2 = await listReadingsPage(store, 'user-a', new URLSearchParams('limit=2&offset=2'));
   assert.deepEqual(page2.readings.map((r) => r.title), ['排盘 2', '排盘 1']);
@@ -181,8 +183,31 @@ test('存盘列表分页：limit/offset 解析有默认值与上限，返回 nex
   const page3 = await listReadingsPage(store, 'user-a', new URLSearchParams('limit=2&offset=4'));
   assert.deepEqual(page3.readings.map((r) => r.title), ['排盘 0']);
   assert.equal(page3.nextOffset, null);
+  assert.equal(page3.hasMore, false);
+  assert.deepEqual(appendReadingPage(page1.readings, [page1.readings[1]!, ...page2.readings]), [
+    ...page1.readings, ...page2.readings,
+  ]);
 
   // 用户的记录仍然只返回自己的
   const other = await listReadingsPage(store, 'user-b');
   assert.deepEqual(other.readings.map((r) => r.title), ['别人的排盘']);
+});
+
+test('最大 offset 可达且为末页，越界请求不会生成重复的下一页链接', async () => {
+  const store = createMemoryStore();
+  const reading = await saveReading(store, 'user-a', validInput);
+  store.list = async (_, { offset, limit }) => Array.from({ length: limit }, (_, index) => ({
+    ...reading, id: `reading-${offset + index}`,
+  }));
+  const cap = SAVED_READING_LIST_MAX_OFFSET;
+  const before = await listReadingsPage(store, 'user-a', new URLSearchParams({ offset: String(cap - 1), limit: '1' }));
+  assert.equal(before.nextOffset, cap);
+  assert.equal(before.hasMore, true);
+  const last = await listReadingsPage(store, 'user-a', new URLSearchParams({ offset: String(before.nextOffset), limit: '1' }));
+  assert.equal(last.nextOffset, null);
+  assert.equal(last.hasMore, false);
+  assert.notEqual(before.readings[0]?.id, last.readings[0]?.id);
+  const crossing = await listReadingsPage(store, 'user-a', new URLSearchParams({ offset: String(cap - 1), limit: '100' }));
+  assert.equal(crossing.readings.length, 100);
+  assert.equal(crossing.nextOffset, null);
 });

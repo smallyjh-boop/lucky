@@ -13,7 +13,7 @@ export async function POST(request: Request) {
   try {
     const authorization = request.headers.get('authorization');
     if (authorization) {
-      await revokeMobileSession(mobileAuthStore, authorization).catch(() => false);
+      await revokeMobileSession(mobileAuthStore, authorization);
     }
     return Response.json({ ok: true }, { headers: NO_STORE_HEADERS });
   } catch {

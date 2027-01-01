@@ -31,10 +31,10 @@ jobs:
         with:
           node-version: 22
       - run: pnpm install --frozen-lockfile
-      - name: 计算核心与文案测试
+      - name: 全仓测试
         run: |
           set -o pipefail
-          pnpm --filter "./packages/**" test 2>&1 | tee test.log
+          pnpm test 2>&1 | tee test.log
       - name: 全仓类型检查
         run: |
           set -o pipefail
@@ -59,6 +59,8 @@ jobs:
           GOOGLE_CLIENT_SECRET: ci-google-secret
           LINE_CLIENT_ID: "1234567890"
           LINE_CLIENT_SECRET: ci-line-secret
+          MOBILE_AUTH_REDIRECT_URIS: lucky://auth/callback?source=smoke&return=%2Fme
+          MOBILE_AUTH_TRUSTED_PROXY_SECRET: ci-only-trusted-proxy-secret-00000
         run: |
           set -o pipefail
           bash scripts/smoke.sh 2>&1 | tee smoke.log

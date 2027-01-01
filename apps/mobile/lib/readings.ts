@@ -42,11 +42,10 @@ async function parseError(res: Response): Promise<ApiRequestError> {
   return new ApiRequestError(res.status, code);
 }
 
-export async function listSavedReadings(): Promise<SavedReading[]> {
-  const res = await authedFetch('/api/readings');
+export async function listSavedReadings(offset = 0): Promise<SavedReadingListResponse> {
+  const res = await authedFetch(`/api/readings?offset=${offset}`);
   if (!res.ok) throw await parseError(res);
-  const data = (await res.json()) as SavedReadingListResponse;
-  return data.readings;
+  return (await res.json()) as SavedReadingListResponse;
 }
 
 export async function saveSavedReading(input: SavedReadingInput): Promise<SavedReading> {

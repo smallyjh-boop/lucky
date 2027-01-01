@@ -4,7 +4,7 @@
  * 最近一次排盘结果暂存在浏览器本地，供“我的”页面保存当前排盘。
  * 只保存计算输入与结果，不含账号信息。
  */
-import { validateSavedReadingInput, type SavedReadingInput } from '@lucky/api';
+import { validateSavedReadingInput, type SavedReadingInput } from '@lucky/api/readings';
 
 const STORAGE_KEY = 'lucky.pendingReading.v1';
 

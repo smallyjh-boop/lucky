@@ -94,10 +94,38 @@ test('限流器：同一 key 在时间窗内超过上限后拒绝并给出 Retry
   assert.equal(limiter.check('1.2.3.4', t0 + 60_001).allowed, true);
 });
 
-test('客户端 IP 提取：优先 X-Forwarded-For 第一段，非法值归入 unknown', () => {
-  const headers = (init: Record<string, string>) => new Headers(init);
-  assert.equal(clientIpFromHeaders(headers({ 'x-forwarded-for': '203.0.113.9, 10.0.0.1' })), '203.0.113.9');
-  assert.equal(clientIpFromHeaders(headers({ 'x-real-ip': '2001:db8::1' })), '2001:db8::1');
-  assert.equal(clientIpFromHeaders(headers({ 'x-forwarded-for': 'evil<script>' })), 'unknown');
-  assert.equal(clientIpFromHeaders(headers({})), 'unknown');
+test('限流容量耗尽时保护已有计数，过期后恢复接收新 key', () => {
+  const limiter = new FixedWindowRateLimiter(2, 1000, 2);
+  assert.equal(limiter.check('a', 1000).allowed, true);
+  assert.equal(limiter.check('b', 1100).allowed, true);
+  for (let i = 0; i < 5000; i += 1) {
+    assert.deepEqual(limiter.check(`overflow-${i}`, 1200), { allowed: false, retryAfterSeconds: 1, remaining: 0 });
+  }
+  assert.equal(limiter.check('a', 1199).remaining, 0);
+  assert.equal(limiter.check('a', 1999).allowed, false);
+  assert.equal(limiter.check('c', 2000).allowed, true);
+  assert.equal(limiter.check('d', 2100).allowed, true);
+});
+
+test('仅接受已验证代理写入的单个 IP，标准转发头无法改变限流 key', () => {
+  const secret = 'a'.repeat(32);
+  const headers = new Headers({
+    'x-forwarded-for': '203.0.113.9, 10.0.0.1',
+    'x-real-ip': '203.0.113.8',
+    'x-lucky-client-ip': '203.0.113.7',
+  });
+  assert.equal(clientIpFromHeaders(headers, secret), 'unknown');
+  headers.set('x-lucky-proxy-secret', secret);
+  assert.equal(clientIpFromHeaders(headers), 'unknown');
+  assert.equal(clientIpFromHeaders(headers, 'wrong'), 'unknown');
+  assert.equal(clientIpFromHeaders(headers, 'b'.repeat(32)), 'unknown');
+  assert.equal(clientIpFromHeaders(headers, secret), '203.0.113.7');
+  headers.set('x-lucky-client-ip', '2001:0DB8:0:0:0::1');
+  assert.equal(clientIpFromHeaders(headers, secret), '2001:db8::1');
+  headers.set('x-lucky-client-ip', '::ffff:203.0.113.7');
+  assert.equal(clientIpFromHeaders(headers, secret), '203.0.113.7');
+  for (const ip of ['999.1.1.1', '0x7f000001', 'fe80::1%local', '203.0.113.7, 10.0.0.1', '[2001:db8::1]', '']) {
+    headers.set('x-lucky-client-ip', ip);
+    assert.equal(clientIpFromHeaders(headers, secret), 'unknown');
+  }
 });

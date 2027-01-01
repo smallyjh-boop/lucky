@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { MobileUser, SavedReading } from '@lucky/api';
+import { appendReadingPage } from '@lucky/api/readings';
 import { deviceLocale, t } from '../../lib/i18n';
 import { clearSession, getSession, signInWithWeb, signOut } from '../../lib/auth';
 import {
@@ -40,6 +41,7 @@ export default function MeScreen() {
   const { auth, saved } = t;
   const [user, setUser] = useState<MobileUser | null | undefined>(undefined);
   const [readings, setReadings] = useState<SavedReading[]>([]);
+  const [nextOffset, setNextOffset] = useState<number | null>(0);
   const [loadingReadings, setLoadingReadings] = useState(false);
   const [busy, setBusy] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -47,21 +49,26 @@ export default function MeScreen() {
   const [detail, setDetail] = useState<SavedReading | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const working = busy || saving || loadingReadings || busyId !== null;
 
   const handleSessionExpired = useCallback(async () => {
     await clearSession();
     setUser(null);
     setReadings([]);
+    setNextOffset(0);
     setDetail(null);
     setMessage(null);
     setError(auth.sessionExpired);
   }, [auth.sessionExpired]);
 
-  const refreshReadings = useCallback(async () => {
+  const loadPage = useCallback(async (offset: number) => {
     setLoadingReadings(true);
+    setError(null);
+    if (offset === 0) setNextOffset(0);
     try {
-      const list = await listSavedReadings();
-      setReadings(list);
+      const page = await listSavedReadings(offset);
+      setReadings((previous) => offset === 0 ? page.readings : appendReadingPage(previous, page.readings));
+      setNextOffset(page.nextOffset ?? null);
     } catch (err) {
       if (err instanceof ApiRequestError && err.status === 401) {
         await handleSessionExpired();
@@ -79,12 +86,12 @@ export default function MeScreen() {
       const sessionUser = await getSession();
       if (!active) return;
       setUser(sessionUser);
-      if (sessionUser) await refreshReadings();
+      if (sessionUser) await loadPage(0);
     })();
     return () => {
       active = false;
     };
-  }, [refreshReadings]);
+  }, [loadPage]);
 
   async function login() {
     setBusy(true);
@@ -97,7 +104,7 @@ export default function MeScreen() {
         return;
       }
       setUser(result.user);
-      await refreshReadings();
+      await loadPage(0);
     } catch {
       setError(auth.loginFailed);
     } finally {
@@ -111,10 +118,13 @@ export default function MeScreen() {
     setError(null);
     try {
       await signOut();
-    } finally {
       setUser(null);
       setReadings([]);
+      setNextOffset(0);
       setDetail(null);
+    } catch {
+      setError(auth.logoutFailed);
+    } finally {
       setBusy(false);
     }
   }
@@ -128,6 +138,7 @@ export default function MeScreen() {
       const reading = await saveSavedReading(current);
       setReadings((prev) => [reading, ...prev]);
       setMessage(saved.savedDone);
+      await loadPage(0);
     } catch (err) {
       if (err instanceof ApiRequestError && err.status === 401) {
         await handleSessionExpired();
@@ -164,6 +175,7 @@ export default function MeScreen() {
       await deleteSavedReading(id);
       setReadings((prev) => prev.filter((item) => item.id !== id));
       setDetail((prev) => (prev?.id === id ? null : prev));
+      await loadPage(0);
     } catch (err) {
       if (err instanceof ApiRequestError && err.status === 401) {
         await handleSessionExpired();
@@ -185,6 +197,8 @@ export default function MeScreen() {
   return (
     <ScrollView contentContainerStyle={styles.container}>
       <Text style={styles.title}>{auth.meTitle}</Text>
+      {message && <Text style={styles.hint}>{message}</Text>}
+      {error && <Text style={styles.error}>{error}</Text>}
 
       {user === undefined && (
         <View style={styles.rowCenter}>
@@ -208,20 +222,17 @@ export default function MeScreen() {
             <Text style={styles.hint}>{auth.signedInAs}</Text>
             <Text style={styles.name}>{user.name}</Text>
             {user.email && !user.email.endsWith('.invalid') && <Text style={styles.hint}>{user.email}</Text>}
-            <Pressable style={[styles.buttonSecondary, busy && styles.disabled]} onPress={logout} disabled={busy}>
+            <Pressable style={[styles.buttonSecondary, working && styles.disabled]} onPress={logout} disabled={working}>
               <Text style={styles.buttonSecondaryText}>{auth.logout}</Text>
             </Pressable>
           </View>
-
-          {message && <Text style={styles.hint}>{message}</Text>}
-          {error && <Text style={styles.error}>{error}</Text>}
 
           <Text style={styles.sectionTitle}>{auth.savedCharts}</Text>
           <View style={styles.card}>
             {current ? (
               <>
                 <Text style={styles.itemTitle}>{current.title}</Text>
-                <Pressable style={[styles.button, saving && styles.disabled]} onPress={saveCurrent} disabled={saving}>
+                <Pressable style={[styles.button, working && styles.disabled]} onPress={saveCurrent} disabled={working}>
                   <Text style={styles.buttonText}>{saving ? saved.saving : saved.saveCurrent}</Text>
                 </Pressable>
               </>
@@ -231,7 +242,7 @@ export default function MeScreen() {
           </View>
 
           {loadingReadings && <Text style={styles.hint}>{saved.loading}</Text>}
-          {!loadingReadings && readings.length === 0 && <Text style={styles.hint}>{saved.empty}</Text>}
+          {!loadingReadings && nextOffset !== 0 && readings.length === 0 && <Text style={styles.hint}>{saved.empty}</Text>}
 
           {readings.map((reading) => (
             <View key={reading.id} style={styles.card}>
@@ -240,15 +251,26 @@ export default function MeScreen() {
                 {saved.kinds[reading.kind]} · {formatTimestamp(reading.createdAt)}
               </Text>
               <View style={styles.actions}>
-                <Pressable onPress={() => void openReading(reading.id)} disabled={busyId !== null}>
+                <Pressable onPress={() => void openReading(reading.id)} disabled={working}>
                   <Text style={styles.link}>{saved.open}</Text>
                 </Pressable>
-                <Pressable onPress={() => confirmDelete(reading.id)} disabled={busyId !== null}>
+                <Pressable onPress={() => confirmDelete(reading.id)} disabled={working}>
                   <Text style={styles.linkDanger}>{busyId === reading.id ? saved.deleting : saved.delete}</Text>
                 </Pressable>
               </View>
             </View>
           ))}
+
+          {!loadingReadings && nextOffset !== null && (
+            <Pressable
+              style={[styles.buttonSecondary, working && styles.disabled]}
+              accessibilityRole="button"
+              onPress={() => void loadPage(nextOffset)}
+              disabled={working}
+            >
+              <Text style={styles.buttonSecondaryText}>{nextOffset === 0 ? saved.retryLoad : saved.loadMore}</Text>
+            </Pressable>
+          )}
 
           {detail && (
             <View style={styles.detail}>

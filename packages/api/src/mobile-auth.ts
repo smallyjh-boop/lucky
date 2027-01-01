@@ -13,6 +13,7 @@
  * 本模块依赖 Node 内置 crypto，仅服务端和测试使用（不要从 App 端运行时导入）。
  */
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { mobileCallbackPrefix, OPAQUE_TOKEN_PATTERN } from './mobile-callback.ts';
 import { isSupportedLocale, type MobileUser, type SupportedLocale } from './readings.ts';
 
 /** 默认允许的深链回调地址（与 apps/mobile/app.config.ts 的 scheme 对应） */
@@ -30,7 +31,6 @@ export const MOBILE_AUTH_COOKIE_NAME = 'lucky_mobile_auth';
 
 const PKCE_CHALLENGE_PATTERN = /^[A-Za-z0-9_-]{43,128}$/;
 const PKCE_VERIFIER_PATTERN = /^[A-Za-z0-9._~-]{43,128}$/;
-const OPAQUE_TOKEN_PATTERN = /^[A-Za-z0-9_-]{20,200}$/;
 const CSRF_PATTERN = /^[a-f0-9]{64}$/;
 const DEVICE_INFO_MAX = 120;
 
@@ -56,7 +56,7 @@ export function parseRedirectAllowlist(envValue: string | undefined): string[] {
 }
 
 export function isAllowedRedirectUri(uri: string, allowlist: readonly string[] = DEFAULT_MOBILE_REDIRECT_URIS): boolean {
-  return allowlist.includes(uri);
+  return allowlist.includes(uri) && mobileCallbackPrefix(uri) !== null;
 }
 
 export function isValidPkceChallenge(challenge: unknown): challenge is string {
@@ -309,8 +309,9 @@ export async function issueMobileAuthCode(
 }
 
 export function buildMobileDeepLink(redirectUri: string, code: string, state: string): string {
-  const separator = redirectUri.includes('?') ? '&' : '?';
-  return `${redirectUri}${separator}code=${encodeURIComponent(code)}&state=${encodeURIComponent(state)}`;
+  const prefix = mobileCallbackPrefix(redirectUri);
+  if (!prefix) throw new MobileAuthError('invalid_redirect_uri', 400);
+  return `${prefix}code=${encodeURIComponent(code)}&state=${encodeURIComponent(state)}`;
 }
 
 export interface ParsedMobileExchange {

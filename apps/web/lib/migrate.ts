@@ -5,6 +5,8 @@
  * 全部使用 IF NOT EXISTS / 幂等 ALTER 保证可重复执行；
  * 用 PostgreSQL advisory lock 串行化多副本同时启动时的迁移。
  */
+import type { PoolClient } from 'pg';
+
 const MIGRATION_LOCK_ID = 746251909;
 
 const APP_TABLES_SQL = `
@@ -116,26 +118,39 @@ export async function migrateOnStartup(): Promise<void> {
   const { auth } = await import('./auth');
   const { pool } = await import('./db');
 
-  const client = await pool.connect();
-  let locked = false;
-  try {
-    await client.query(`SELECT pg_advisory_lock(${MIGRATION_LOCK_ID})`);
-    locked = true;
-
+  await withMigrationLock(await pool.connect(), async (client) => {
     const { toBeCreated, toBeAdded, runMigrations } = await getMigrations(auth.options);
     if (toBeCreated.length > 0 || toBeAdded.length > 0) {
       await runMigrations();
       console.log(`[migrate] 账号表已更新：新建 ${toBeCreated.length} 张表，补充 ${toBeAdded.length} 处字段`);
     }
     await client.query(APP_TABLES_SQL);
+  });
+}
+
+type MigrationClient = Pick<PoolClient, 'query' | 'release'>;
+
+export async function withMigrationLock(client: MigrationClient, migrate: (client: MigrationClient) => Promise<void>) {
+  let locked = false;
+  try {
+    await client.query(`SELECT pg_advisory_lock(${MIGRATION_LOCK_ID})`);
+    locked = true;
+
+    await migrate(client);
   } finally {
-    if (locked) {
-      try {
-        await client.query(`SELECT pg_advisory_unlock(${MIGRATION_LOCK_ID})`);
-      } catch {
-        // 释放锁失败时连接归还连接池会结束会话，锁随之释放
+    // A failed lock query can also leave ownership uncertain.
+    let destroy = true;
+    try {
+      if (locked) {
+        const result = await client.query<{ unlocked: boolean }>(
+          `SELECT pg_advisory_unlock(${MIGRATION_LOCK_ID}) AS unlocked`,
+        );
+        destroy = result.rows[0]?.unlocked !== true;
       }
+    } catch {
+      // Destroy the session and preserve any existing migration failure.
+    } finally {
+      client.release(destroy);
     }
-    client.release();
   }
 }

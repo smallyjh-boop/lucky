@@ -18,7 +18,7 @@ import { mobileAuthStartRateLimiter } from '@/lib/rate-limit';
 export const dynamic = 'force-dynamic';
 
 export async function POST(request: Request) {
-  const ip = clientIpFromHeaders(request.headers);
+  const ip = clientIpFromHeaders(request.headers, process.env.MOBILE_AUTH_TRUSTED_PROXY_SECRET);
   const limit = mobileAuthStartRateLimiter.check(ip);
   if (!limit.allowed) {
     return errorResponse(429, 'rate_limited', { 'Retry-After': String(limit.retryAfterSeconds) });

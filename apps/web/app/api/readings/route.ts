@@ -23,7 +23,7 @@ export async function GET(request: Request) {
     const url = new URL(request.url);
     const page = await listReadingsPage(readingStore, session.user.id, url.searchParams);
     return Response.json(
-      { readings: page.readings, nextOffset: page.nextOffset },
+      { readings: page.readings, nextOffset: page.nextOffset, hasMore: page.hasMore },
       { headers: NO_STORE_HEADERS },
     );
   } catch {

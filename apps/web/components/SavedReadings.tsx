@@ -3,7 +3,7 @@
 /** 我的账号页的存盘列表：保存当前排盘、打开详情、删除记录 */
 import { useEffect, useState } from 'react';
 import type { Locale, Messages } from '@lucky/content';
-import type { SavedReading, SavedReadingInput } from '@lucky/api';
+import { appendReadingPage, type SavedReading, type SavedReadingInput, type SavedReadingListPage, type SavedReadingListResponse } from '@lucky/api/readings';
 import { clearPendingReading, loadPendingReading } from '@/lib/pending-reading';
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -84,22 +84,23 @@ function ReadingDetail({ reading, m }: { reading: SavedReading; m: Messages }) {
 export function SavedReadings({
   locale,
   m,
-  initialReadings,
-  loadFailed,
+  initialPage,
 }: {
   locale: Locale;
   m: Messages;
-  initialReadings: SavedReading[];
-  loadFailed: boolean;
+  initialPage: SavedReadingListPage | null;
 }) {
   const saved = m.saved;
-  const [readings, setReadings] = useState<SavedReading[]>(initialReadings);
+  const [readings, setReadings] = useState<SavedReading[]>(initialPage?.readings ?? []);
+  const [nextOffset, setNextOffset] = useState(initialPage ? initialPage.nextOffset : 0);
+  const [loading, setLoading] = useState(false);
   const [pending, setPending] = useState<SavedReadingInput | null>(null);
   const [selected, setSelected] = useState<SavedReading | null>(null);
   const [saving, setSaving] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(initialPage ? null : saved.loadFailed);
+  const working = loading || saving || busyId !== null;
 
   useEffect(() => {
     setPending(loadPendingReading());
@@ -108,6 +109,27 @@ export function SavedReadings({
   function handleUnauthorized(): boolean {
     window.location.href = `/${locale}/login`;
     return false;
+  }
+
+  async function loadPage(offset: number) {
+    setLoading(true);
+    setError(null);
+    if (offset === 0) setNextOffset(0);
+    try {
+      const res = await fetch(`/api/readings?offset=${offset}`);
+      if (res.status === 401) {
+        handleUnauthorized();
+        return;
+      }
+      if (!res.ok) throw new Error('Could not load readings');
+      const page = (await res.json()) as SavedReadingListResponse;
+      setReadings((previous) => offset === 0 ? page.readings : appendReadingPage(previous, page.readings));
+      setNextOffset(page.nextOffset ?? null);
+    } catch {
+      setError(saved.loadFailed);
+    } finally {
+      setLoading(false);
+    }
   }
 
   async function saveCurrent() {
@@ -134,6 +156,7 @@ export function SavedReadings({
       clearPendingReading();
       setPending(null);
       setMessage(saved.savedDone);
+      await loadPage(0);
     } catch {
       setError(saved.saveFailed);
     } finally {
@@ -180,6 +203,7 @@ export function SavedReadings({
       }
       setReadings((prev) => prev.filter((item) => item.id !== id));
       setSelected((prev) => (prev?.id === id ? null : prev));
+      await loadPage(0);
     } catch {
       setError(saved.deleteFailed);
     } finally {
@@ -189,11 +213,10 @@ export function SavedReadings({
 
   return (
     <div className="saved-section">
-      {loadFailed && <p className="error">{saved.loadFailed}</p>}
       {pending && (
         <div className="saved-pending">
           <p className="hint">{pending.title}</p>
-          <button type="button" className="button" onClick={saveCurrent} disabled={saving}>
+          <button type="button" className="button" onClick={saveCurrent} disabled={working}>
             {saving ? saved.saving : saved.saveCurrent}
           </button>
         </div>
@@ -201,7 +224,7 @@ export function SavedReadings({
       {message && <p className="hint">{message}</p>}
       {error && <p className="error">{error}</p>}
       {readings.length === 0 ? (
-        <p className="hint">{saved.empty}</p>
+        !loading && nextOffset !== 0 && <p className="hint">{saved.empty}</p>
       ) : (
         <ul className="saved-list">
           {readings.map((reading) => (
@@ -217,7 +240,7 @@ export function SavedReadings({
                   type="button"
                   className="link-button"
                   onClick={() => openReading(reading.id)}
-                  disabled={busyId !== null}
+                  disabled={working}
                 >
                   {saved.open}
                 </button>
@@ -225,7 +248,7 @@ export function SavedReadings({
                   type="button"
                   className="link-button danger"
                   onClick={() => removeReading(reading.id)}
-                  disabled={busyId !== null}
+                  disabled={working}
                 >
                   {busyId === reading.id ? saved.deleting : saved.delete}
                 </button>
@@ -233,6 +256,11 @@ export function SavedReadings({
             </li>
           ))}
         </ul>
+      )}
+      {nextOffset !== null && (
+        <button type="button" className="button" disabled={working} onClick={() => void loadPage(nextOffset)}>
+          {loading ? saved.loading : nextOffset === 0 ? saved.retryLoad : saved.loadMore}
+        </button>
       )}
       {selected && (
         <>

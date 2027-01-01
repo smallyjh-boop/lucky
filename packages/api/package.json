@@ -8,6 +8,7 @@
     ".": "./src/index.ts",
     "./readings": "./src/readings.ts",
     "./http-security": "./src/http-security.ts",
+    "./mobile-callback": "./src/mobile-callback.ts",
     "./mobile-auth": "./src/mobile-auth.ts"
   },
   "scripts": {

@@ -24,7 +24,7 @@ export const readingStore: ReadingStore = {
       .select()
       .from(schema.savedReadings)
       .where(eq(schema.savedReadings.userId, userId))
-      .orderBy(desc(schema.savedReadings.createdAt))
+      .orderBy(desc(schema.savedReadings.createdAt), desc(schema.savedReadings.id))
       .limit(options.limit)
       .offset(options.offset);
     return rows.map(toSavedReading);

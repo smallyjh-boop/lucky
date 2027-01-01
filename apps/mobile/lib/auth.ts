@@ -7,6 +7,7 @@ import * as Crypto from 'expo-crypto';
 import * as SecureStore from 'expo-secure-store';
 import * as WebBrowser from 'expo-web-browser';
 import { Platform } from 'react-native';
+import { parseMobileCallback } from '@lucky/api/mobile-callback';
 import type {
   MobileAuthExchangeResponse,
   MobileAuthStartResponse,
@@ -75,14 +76,15 @@ function deviceInfo(): string {
   return `${Platform.OS}${name ? ` · ${name}` : ''}`.slice(0, 120);
 }
 
-async function readStored(): Promise<StoredSession | null> {
+async function readStored(strict = false): Promise<StoredSession | null> {
   try {
     const raw = await SecureStore.getItemAsync(SESSION_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<StoredSession>;
     if (typeof parsed.token !== 'string' || typeof parsed.expiresAt !== 'string' || !parsed.user) return null;
     return parsed as StoredSession;
-  } catch {
+  } catch (error) {
+    if (strict) throw error;
     return null;
   }
 }
@@ -137,20 +139,6 @@ export async function getSession(): Promise<MobileUser | null> {
   }
 }
 
-function parseQuery(url: string): Record<string, string> {
-  const index = url.indexOf('?');
-  if (index < 0) return {};
-  const result: Record<string, string> = {};
-  for (const part of url.slice(index + 1).split('&')) {
-    if (!part) continue;
-    const eq = part.indexOf('=');
-    const key = eq < 0 ? part : part.slice(0, eq);
-    const value = eq < 0 ? '' : part.slice(eq + 1);
-    result[decodeURIComponent(key)] = decodeURIComponent(value.replace(/\+/g, ' '));
-  }
-  return result;
-}
-
 export async function signInWithWeb(locale: SupportedLocale): Promise<{ user: MobileUser | null; cancelled: boolean }> {
   const verifier = base64Url(Crypto.getRandomBytes(32));
   const codeChallenge = await sha256Base64Url(verifier);
@@ -168,11 +156,9 @@ export async function signInWithWeb(locale: SupportedLocale): Promise<{ user: Mo
   if (browserResult.type !== 'success' || !browserResult.url) {
     return { user: null, cancelled: true };
   }
-  if (!browserResult.url.startsWith(`${redirectUri}?`)) throw new MobileAuthError('invalid_callback');
-  const query = parseQuery(browserResult.url);
-  const code = query.code;
-  const state = query.state;
-  if (!code || !state || state !== started.state) throw new MobileAuthError('invalid_callback');
+  const callback = parseMobileCallback(browserResult.url, redirectUri);
+  if (!callback || callback.state !== started.state) throw new MobileAuthError('invalid_callback');
+  const { code, state } = callback;
 
   const exchangeRes = await fetch(`${API_URL}/api/mobile/auth/exchange`, {
     method: 'POST',
@@ -186,16 +172,13 @@ export async function signInWithWeb(locale: SupportedLocale): Promise<{ user: Mo
 }
 
 export async function signOut(): Promise<void> {
-  const stored = await readStored();
-  try {
-    if (stored?.token) {
-      await fetch(`${API_URL}/api/mobile/auth/sign-out`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${stored.token}`, Accept: 'application/json' },
-      });
-    }
-  } catch {
-    // 网络失败也要清掉本地会话
-  }
-  await clearSession();
+  const stored = await readStored(true);
+  if (!stored) return;
+  const response = await fetch(`${API_URL}/api/mobile/auth/sign-out`, {
+    method: 'POST',
+    redirect: 'error',
+    headers: { Authorization: `Bearer ${stored.token}`, Accept: 'application/json' },
+  });
+  if (!response.ok || (await response.json())?.ok !== true) throw new MobileAuthError('logout_failed');
+  await SecureStore.deleteItemAsync(SESSION_KEY);
 }
