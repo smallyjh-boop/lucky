@@ -1,14 +1,22 @@
-/** App 退出登录：删除服务端会话（Bearer token 失效），App 端同时清掉安全存储 */
-import { NO_STORE_HEADERS } from '@/lib/api-auth';
-import { auth } from '@/lib/auth';
+/**
+ * App 退出登录：只撤销当前移动会话（按 token 哈希更新 mobile_sessions.revoked_at），
+ * 绝不调用 Better Auth signOut / 不触碰同一账号的 Web 浏览器会话。
+ * 没有有效 token 或会话已失效时同样返回成功，App 清掉本地安全存储即可。
+ */
+import { revokeMobileSession } from '@lucky/api/mobile-auth';
+import { NO_STORE_HEADERS, serverErrorResponse } from '@/lib/api-auth';
+import { mobileAuthStore } from '@/lib/mobile-auth-db';
 
 export const dynamic = 'force-dynamic';
 
 export async function POST(request: Request) {
   try {
-    await auth.api.signOut({ headers: request.headers });
+    const authorization = request.headers.get('authorization');
+    if (authorization) {
+      await revokeMobileSession(mobileAuthStore, authorization).catch(() => false);
+    }
+    return Response.json({ ok: true }, { headers: NO_STORE_HEADERS });
   } catch {
-    // 会话已经过期或不存在时仍然返回成功，App 端只需清掉本地存储
+    return serverErrorResponse();
   }
-  return Response.json({ ok: true }, { headers: NO_STORE_HEADERS });
 }

@@ -13,6 +13,15 @@ export type SupportedLocale = (typeof SUPPORTED_LOCALES)[number];
 export const SAVED_READING_TITLE_MAX = 120;
 /** JSON 序列化后的最大字符数，防止超大请求体写入数据库 */
 export const SAVED_READING_PAYLOAD_MAX_CHARS = 64 * 1024;
+/** 存盘列表分页默认与上限，避免一次读取全部记录 */
+export const SAVED_READING_LIST_DEFAULT_LIMIT = 20;
+export const SAVED_READING_LIST_MAX_LIMIT = 100;
+export const SAVED_READING_LIST_MAX_OFFSET = 100000;
+
+export interface ReadingListOptions {
+  limit: number;
+  offset: number;
+}
 
 export type ReadingPayload = Record<string, unknown>;
 
@@ -35,6 +44,14 @@ export interface SavedReadingInput {
 
 export interface SavedReadingListResponse {
   readings: SavedReading[];
+  nextOffset?: number | null;
+}
+
+export interface SavedReadingListPage {
+  readings: SavedReading[];
+  limit: number;
+  offset: number;
+  nextOffset: number | null;
 }
 
 export interface SavedReadingResponse {
@@ -61,6 +78,7 @@ export interface MobileAuthStartRequest {
   redirectUri: string;
   codeChallenge: string;
   locale: SupportedLocale;
+  deviceInfo?: string;
 }
 
 export interface MobileAuthStartResponse {
@@ -86,7 +104,8 @@ export interface MobileSessionResponse {
 
 /** 存盘数据访问接口：网站用 Drizzle + PostgreSQL 实现，测试用内存实现 */
 export interface ReadingStore {
-  list(userId: string): Promise<SavedReading[]>;
+  /** 按创建时间倒序读取当前用户的一页记录；limit 由上层限制并有上限 */
+  list(userId: string, options: ReadingListOptions): Promise<SavedReading[]>;
   get(userId: string, id: string): Promise<SavedReading | null>;
   create(userId: string, input: SavedReadingInput): Promise<SavedReading>;
   delete(userId: string, id: string): Promise<boolean>;
@@ -159,8 +178,47 @@ export class ReadingServiceError extends Error {
   }
 }
 
-export async function listReadings(store: ReadingStore, userId: string): Promise<SavedReading[]> {
-  return store.list(userId);
+function parseIntegerInRange(raw: string | null | undefined, fallback: number, min: number, max: number): number {
+  if (raw === null || raw === undefined || raw.trim() === '') return fallback;
+  if (!/^\d+$/.test(raw.trim())) return fallback;
+  const value = Number(raw.trim());
+  if (!Number.isSafeInteger(value)) return max;
+  return Math.min(max, Math.max(min, value));
+}
+
+/** 解析列表分页参数：无效值回退默认值，limit 上限 100，offset 上限 100000 */
+export function parseReadingListQuery(query?: { get(name: string): string | null } | null): ReadingListOptions {
+  const limit = parseIntegerInRange(
+    query?.get('limit'),
+    SAVED_READING_LIST_DEFAULT_LIMIT,
+    1,
+    SAVED_READING_LIST_MAX_LIMIT,
+  );
+  const offset = parseIntegerInRange(query?.get('offset'), 0, 0, SAVED_READING_LIST_MAX_OFFSET);
+  return { limit, offset };
+}
+
+/** 读取一页存盘记录（按时间倒序），返回 nextOffset 供客户端继续翻页 */
+export async function listReadingsPage(
+  store: ReadingStore,
+  userId: string,
+  query?: { get(name: string): string | null } | null,
+): Promise<SavedReadingListPage> {
+  const { limit, offset } = parseReadingListQuery(query);
+  // 多取一条用于判断是否还有下一页
+  const rows = await store.list(userId, { limit: limit + 1, offset });
+  const readings = rows.slice(0, limit);
+  const nextOffset = rows.length > limit ? offset + limit : null;
+  return { readings, limit, offset, nextOffset };
+}
+
+export async function listReadings(
+  store: ReadingStore,
+  userId: string,
+  query?: { get(name: string): string | null } | null,
+): Promise<SavedReading[]> {
+  const page = await listReadingsPage(store, userId, query);
+  return page.readings;
 }
 
 export async function getReading(store: ReadingStore, userId: string, id: string): Promise<SavedReading> {

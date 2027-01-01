@@ -26,7 +26,9 @@ export function TestLoginForm({ locale, t, mobile }: { locale: Locale; t: Messag
       setFailed(true);
       return;
     }
-    window.location.href = mobile ? `/api/mobile/auth/complete?state=${encodeURIComponent(mobile)}` : `/${locale}/me`;
+    window.location.href = mobile
+      ? `/${locale}/login/authorize?state=${encodeURIComponent(mobile)}`
+      : `/${locale}/me`;
   }
 
   return (

@@ -6,12 +6,12 @@
  * 账号表（user / session / account / verification）由 Better Auth 管理，
  * AUTO_MIGRATE=true 时在服务启动时自动创建（见 instrumentation.ts）。
  *
- * bearer 插件让 App 端用 `Authorization: Bearer <session token>` 调用同一套接口；
- * 会话 token 只由 App 端通过一次性授权码换取接口获得，不经过深链 URL。
+ * App 端使用独立的移动会话 token（见 /api/mobile/auth/*）：服务端只在
+ * mobile_sessions 表保存 token 哈希，与 Web 浏览器 Cookie 会话完全隔离；
+ * 一次性授权码换取后由 App 存入 SecureStore，不经过深链 URL。
  */
 import { betterAuth } from 'better-auth';
 import { nextCookies } from 'better-auth/next-js';
-import { bearer } from 'better-auth/plugins';
 import { pool } from './db';
 
 const env = process.env;
@@ -70,7 +70,7 @@ export const auth = betterAuth({
     }),
   },
   // nextCookies 必须放在最后，保证登录响应会写入 Cookie
-  plugins: [bearer(), nextCookies()],
+  plugins: [nextCookies()],
 });
 
 export type Session = typeof auth.$Infer.Session;

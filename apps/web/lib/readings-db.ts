@@ -19,12 +19,14 @@ function toSavedReading(row: SavedReadingRow): SavedReading {
 }
 
 export const readingStore: ReadingStore = {
-  async list(userId) {
+  async list(userId, options) {
     const rows = await db
       .select()
       .from(schema.savedReadings)
       .where(eq(schema.savedReadings.userId, userId))
-      .orderBy(desc(schema.savedReadings.createdAt));
+      .orderBy(desc(schema.savedReadings.createdAt))
+      .limit(options.limit)
+      .offset(options.offset);
     return rows.map(toSavedReading);
   },
 

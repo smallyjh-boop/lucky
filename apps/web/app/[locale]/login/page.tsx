@@ -24,9 +24,9 @@ export default async function LoginPage({ params, searchParams }: Props) {
   const t = getMessages(locale).auth;
   const session = await auth.api.getSession({ headers: await headers() }).catch(() => null);
   const { error, mobile } = await searchParams;
-  // App 端登录：已登录时直接回到移动回调接口，签发一次性授权码
+  // App 端登录：已登录时只跳到确认页（GET 仅展示，不会自动完成授权），由用户点击按钮 POST 确认
   if (session) {
-    redirect(mobile ? `/api/mobile/auth/complete?state=${encodeURIComponent(mobile)}` : `/${locale}/me`);
+    redirect(mobile ? `/${locale}/login/authorize?state=${encodeURIComponent(mobile)}` : `/${locale}/me`);
   }
 
   return (

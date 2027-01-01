@@ -6,6 +6,7 @@ import Constants from 'expo-constants';
 import * as Crypto from 'expo-crypto';
 import * as SecureStore from 'expo-secure-store';
 import * as WebBrowser from 'expo-web-browser';
+import { Platform } from 'react-native';
 import type {
   MobileAuthExchangeResponse,
   MobileAuthStartResponse,
@@ -55,11 +56,23 @@ async function sha256Base64Url(value: string): Promise<string> {
   return digest.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
-/** 深链回调地址：正式版 lucky://auth/callback，内网测试版 lucky-lan://auth/callback */
+/**
+ * 深链回调地址：优先使用 EXPO_PUBLIC_MOBILE_REDIRECT_URI（例如 Expo Go 或自定义 scheme），
+ * 否则按 app.config.ts 的 scheme 生成 `<scheme>://auth/callback`
+ *（正式版 lucky://auth/callback，内网测试版 lucky-lan://auth/callback）。
+ * 必须与服务端 MOBILE_AUTH_REDIRECT_URIS 白名单保持一致。
+ */
 export function getRedirectUri(): string {
-  const configured = Constants.expoConfig?.scheme;
-  const scheme = Array.isArray(configured) ? configured[0] : configured;
+  const configured = process.env.EXPO_PUBLIC_MOBILE_REDIRECT_URI;
+  if (typeof configured === 'string' && configured.trim().length > 0) return configured.trim();
+  const configuredScheme = Constants.expoConfig?.scheme;
+  const scheme = Array.isArray(configuredScheme) ? configuredScheme[0] : configuredScheme;
   return `${typeof scheme === 'string' && scheme.length > 0 ? scheme : 'lucky'}://auth/callback`;
+}
+
+function deviceInfo(): string {
+  const name = typeof Constants.deviceName === 'string' ? Constants.deviceName : '';
+  return `${Platform.OS}${name ? ` · ${name}` : ''}`.slice(0, 120);
 }
 
 async function readStored(): Promise<StoredSession | null> {
@@ -146,7 +159,7 @@ export async function signInWithWeb(locale: SupportedLocale): Promise<{ user: Mo
   const startRes = await fetch(`${API_URL}/api/mobile/auth/start`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-    body: JSON.stringify({ redirectUri, codeChallenge, locale }),
+    body: JSON.stringify({ redirectUri, codeChallenge, locale, deviceInfo: deviceInfo() }),
   });
   if (!startRes.ok) throw new MobileAuthError('start_failed');
   const started = (await startRes.json()) as MobileAuthStartResponse;

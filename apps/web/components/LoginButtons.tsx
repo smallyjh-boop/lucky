@@ -27,10 +27,10 @@ export function LoginButtons({
   async function signIn(provider: LoginProvider) {
     setBusy(provider);
     setFailed(false);
-    const completePath = `/api/mobile/auth/complete?state=${encodeURIComponent(mobile ?? '')}`;
+    const authorizePath = `/${locale}/login/authorize?state=${encodeURIComponent(mobile ?? '')}`;
     const { error } = await authClient.signIn.social({
       provider,
-      callbackURL: mobile ? completePath : `/${locale}/me`,
+      callbackURL: mobile ? authorizePath : `/${locale}/me`,
       errorCallbackURL: mobile
         ? `/${locale}/login?error=1&mobile=${encodeURIComponent(mobile)}`
         : `/${locale}/login?error=1`,

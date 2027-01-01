@@ -8,7 +8,16 @@ import { LOCALE_COOKIE } from './lib/constants';
 export function middleware(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
   const first = pathname.split('/')[1] ?? '';
-  if (isLocale(first)) return NextResponse.next();
+  if (isLocale(first)) {
+    const response = NextResponse.next();
+    // 登录与授权确认页禁止被第三方页面嵌入，避免点击劫持
+    if (/^\/[^/]+\/login(?:\/|$)/.test(pathname)) {
+      response.headers.set('X-Frame-Options', 'DENY');
+      response.headers.set('Content-Security-Policy', "frame-ancestors 'none'");
+      response.headers.set('Cache-Control', 'no-store');
+    }
+    return response;
+  }
 
   const cookie = request.cookies.get(LOCALE_COOKIE)?.value;
   const locale = cookie && isLocale(cookie) ? cookie : negotiateLocale(request.headers.get('accept-language'));
