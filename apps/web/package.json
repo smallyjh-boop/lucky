@@ -10,6 +10,7 @@
     "lint": "next lint"
   },
   "dependencies": {
+    "@fontsource/noto-sans-thai": "^6.0.1",
     "@lucky/content": "workspace:*",
     "@lucky/core": "workspace:*",
     "better-auth": "^1.6.0",
