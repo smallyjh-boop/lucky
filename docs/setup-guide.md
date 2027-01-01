@@ -45,7 +45,7 @@ Lucky 分两套环境，都**不需要 Cloudflare 隧道或任何内网穿透**�
 | 环境 | 主机与路径 | 服务器侧 `.env` 关键变量 |
 | --- | --- | --- |
 | 内网测试版 | NAS `/share/Container/lucky-staging` | `LUCKY_IMAGE=ghcr.io/<GITHUB_REPO_OWNER>/lucky`、`LUCKY_TAG=staging`、`NEXT_PUBLIC_SITE_URL`、`DOCKER_CONFIG_JSON` |
-| 正式版 | 云服务器 `/opt/lucky` | `LUCKY_IMAGE=ghcr.io/<GITHUB_REPO_OWNER>/lucky`、`LUCKY_TAG=prod` 或版本标签、`SITE_DOMAIN`、`BETTER_AUTH_SECRET`、Google/LINE 密钥 |
+| 正式版 | 云服务器 `/opt/lucky` | `LUCKY_IMAGE=ghcr.io/<GITHUB_REPO_OWNER>/lucky`、`LUCKY_TAG=prod` 或版本标签、`SITE_DOMAIN`、`BETTER_AUTH_SECRET`、Google/LINE 密钥；可选订阅支付 `STRIPE_*`（见 [billing-setup.md](billing-setup.md)） |
 
 > 如果以后新增 SSH 自动部署，再按需增加 `DEPLOY_HOST`、`DEPLOY_USER`、`DEPLOY_PATH`、`SSH_PRIVATE_KEY` 等 Variables/Secrets；当前手工部署不需要。
 
@@ -94,6 +94,7 @@ vi .env
 | `POSTGRES_PASSWORD` | 执行 `openssl rand -hex 24` 生成 |
 | `NEXT_PUBLIC_SITE_URL` | `http://192.168.1.100:3000`，与 `LAN_URL` 相同 |
 | `BETTER_AUTH_SECRET` | 执行 `openssl rand -base64 32` 生成 |
+| `STRIPE_*`（可选） | 订阅支付完整配置：`STRIPE_SECRET_KEY`、`STRIPE_WEBHOOK_SECRET`（Webhook 签名密钥）与价格 ID `STRIPE_PRICE_PRO_MONTHLY` / `STRIPE_PRICE_PRO_YEARLY`；内网版可留空，订阅页会提示暂不可用。配置步骤见 [billing-setup.md](billing-setup.md) |
 | 其他 | 保持默认 |
 
 内网版**不用填** Google、LINE 密钥。
@@ -201,6 +202,7 @@ nano .env
 | `BETTER_AUTH_SECRET` | `openssl rand -base64 32` 生成，**不要和内网版相同，上线后不要再改**（改了所有人会被登出） |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | 第 2.4 步 |
 | `LINE_CLIENT_ID` / `LINE_CLIENT_SECRET` | 第 2.3 步 |
+| `STRIPE_SECRET_KEY`、`STRIPE_WEBHOOK_SECRET`、`STRIPE_PRICE_PRO_MONTHLY`、`STRIPE_PRICE_PRO_YEARLY`（可选） | 订阅支付（Pro 月付/年付），配置与上线检查见 [billing-setup.md](billing-setup.md)；不填则订阅功能暂不可用，不影响其他功能 |
 
 启动：
 
@@ -295,7 +297,7 @@ eas submit --profile production --platform ios       # 提交到 App Store Conne
 eas submit --profile production --platform android   # 提交到 Google Play
 ```
 
-App 内的 LINE/Google 登录和订阅支付会在后续版本加入，复用正式网站的同一套账号。当前版本 0.1.0 尚无签名安装包记录，正式签名构建与上架属于外部人工步骤，完整清单见 [release-checklist.md](release-checklist.md)。
+App 内的 LINE/Google 登录沿用网站的同一套账号授权；订阅支付（Pro 月付/年付）已接入 Stripe，与网站共用同一账号权益，配置见 [billing-setup.md](billing-setup.md)。当前版本 0.1.0 尚无签名安装包记录，正式签名构建与上架属于外部人工步骤，完整清单见 [release-checklist.md](release-checklist.md)。
 
 ---
 
@@ -316,6 +318,8 @@ App 内的 LINE/Google 登录和订阅支付会在后续版本加入，复用正
 | 只有自己能用 LINE 登录 | 渠道还是 Developing：在 Roles 加测试人员，或切换为 Published |
 | Google 显示无法登录 | 账号没加到“受众 → 测试用户”，或应用还没发布 |
 | 内网版 App 显示 offline | 手机没连同一个 Wi-Fi；iPhone 没允许“本地网络”；EAS `preview` 环境的 `EXPO_PUBLIC_API_URL`（或本地 `.env`）没填当前 NAS 的 IP |
+| 订阅页显示支付暂不可用，或 `/api/billing/status` 返回 `configured=false` | 未配置完整 Stripe 可收单配置：`STRIPE_SECRET_KEY`、`STRIPE_WEBHOOK_SECRET` 与至少一个价格 ID（`STRIPE_PRICE_PRO_MONTHLY` / `STRIPE_PRICE_PRO_YEARLY`）；查看 status 的 `configurationError` 并按 [billing-setup.md](billing-setup.md) 补齐后重启；未配置时不影响登录、排盘与存盘 |
+| Stripe Webhook 返回 400 `invalid_signature` | `STRIPE_WEBHOOK_SECRET` 与 Stripe 后台端点（或本地 `stripe listen` 输出）不一致；重新复制后重启 Web |
 | 构建镜像报错镜像名无效 | 检查 `LUCKY_IMAGE` 是否为 `ghcr.io/<GITHUB_REPO_OWNER>/lucky`（仓库所有者小写），与工作流推送地址一致 |
 
 ## 安全要点

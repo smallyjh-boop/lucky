@@ -22,6 +22,7 @@ export const PUBLIC_PATHS = [
   '/wallpaper',
   '/calendar',
   '/bazi',
+  '/subscription',
 ] as const;
 
 export async function resolveLocale(params: Promise<{ locale: string }>): Promise<Locale> {

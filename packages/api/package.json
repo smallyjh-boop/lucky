@@ -9,7 +9,8 @@
     "./readings": "./src/readings.ts",
     "./http-security": "./src/http-security.ts",
     "./mobile-callback": "./src/mobile-callback.ts",
-    "./mobile-auth": "./src/mobile-auth.ts"
+    "./mobile-auth": "./src/mobile-auth.ts",
+    "./billing": "./src/billing.ts"
   },
   "scripts": {
     "test": "node --test \"test/**/*.test.ts\"",
