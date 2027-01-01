@@ -8,7 +8,7 @@ export default function TabsLayout() {
       <Tabs.Screen name="index" options={{ title: t.birthday.title }} />
       <Tabs.Screen name="bazi" options={{ title: t.nav.bazi }} />
       <Tabs.Screen name="tools" options={{ title: t.nav.phone }} />
-      <Tabs.Screen name="me" options={{ title: '•••' }} />
+      <Tabs.Screen name="me" options={{ title: t.auth.meTitle }} />
     </Tabs>
   );
 }

@@ -50,6 +50,30 @@
 - 邮箱不需要真实存在，不发验证邮件
 - 只要 `APP_ENV=production`，测试账号就强制关闭，即使误设了 `ENABLE_TEST_LOGIN=true`。CI 的冒烟测试每次都会检查这一点
 
-## App（后续）
+## App 登录（系统浏览器 + 深链 + 一次性授权码）
 
-App 将使用 Better Auth 的 Expo 插件，复用同一套账号和回调；LINE 还可以接入 LINE SDK 实现一键登录。
+App 复用同一套 Web 登录页和账号（Google / LINE，内网测试版用测试账号），不新增 Google / LINE 的回调地址。流程：
+
+1. App 生成 PKCE `verifier` 和 `challenge = BASE64URL(SHA-256(verifier))`，调用 `POST /api/mobile/auth/start`，提交 `{ redirectUri, codeChallenge, locale }`，得到 `state` 和登录页地址 `${BETTER_AUTH_URL}/{locale}/login?mobile=<state>`。
+2. App 用系统浏览器 / `expo-web-browser` 的 `openAuthSessionAsync` 打开登录页；用户在网页上正常用 LINE 或 Google 登录（登录页会提示完成后自动返回 App）。
+3. 登录成功后 Web 跳转到 `GET /api/mobile/auth/complete?state=...`：服务端校验 Web 会话，消费 `state`（10 分钟有效、只能用一次），生成 2 分钟有效的一次性授权码，然后 `302` 到 App 深链 `lucky://auth/callback?code=...&state=...`（内网测试版为 `lucky-lan://auth/callback?...`）。深链里只有短时授权码，**没有**长期会话 token。
+4. App 收到深链后调用 `POST /api/mobile/auth/exchange`，提交 `{ code, state, verifier }`；服务端原子消费授权码并校验 PKCE 与 `state`，返回 `{ token, expiresAt, user }`。授权码只能成功换取一次，换取失败（如 PKCE 不匹配）也会作废。
+5. App 把 token 和用户信息存入 `expo-secure-store`，调用 API 时带 `Authorization: Bearer <token>`（Web 端 Better Auth 开启 bearer 插件，与 Cookie 会话共用同一账号）。
+6. `GET /api/mobile/auth/session` 用于启动时校验会话；返回 401 时 App 清除本地安全存储并回到未登录状态。`POST /api/mobile/auth/sign-out` 删除服务端会话，App 同时清除本地存储。
+
+### 需要的环境变量与配置
+
+- `BETTER_AUTH_URL`（或 `NEXT_PUBLIC_SITE_URL`）：Web 完整地址；App 的 `EXPO_PUBLIC_API_URL` 必须指向同一个服务地址（本地开发用 `http://localhost:3000` 或电脑局域网 IP，正式版用 `https://你的域名`）。
+- `BETTER_AUTH_SECRET`、`DATABASE_URL`：与网页登录相同。
+- `AUTO_MIGRATE=true`：启动时除账号表外，还会自动创建 `saved_readings`（存盘）、`mobile_auth_requests`、`mobile_auth_codes` 三张表（幂等，可重复执行）。
+- `MOBILE_AUTH_REDIRECT_URIS`（可选）：允许的深链回调地址白名单，逗号分隔。默认 `lucky://auth/callback,lucky-lan://auth/callback`，与 `apps/mobile/app.config.ts` 的 `scheme`（正式版 `lucky`，内网测试版 `lucky-lan`）一致。修改 scheme 或使用其它客户端时必须同步更新。
+- App 端深链由 `app.config.ts` 的 `scheme` 自动注册，无需在 Google / LINE 后台额外登记；Expo Go 使用 `exp://` scheme，无法匹配默认白名单，请用内网测试版 / 正式版构建或在 `MOBILE_AUTH_REDIRECT_URIS` 中加入对应回调地址。
+- 内网测试版没有 LINE / Google 密钥时，登录页的测试账号表单同样走上述流程（提交后跳到 `/api/mobile/auth/complete`）。
+
+### 存盘接口（需登录）
+
+- `GET /api/readings`：列出当前账号的排盘记录（按时间倒序）。
+- `POST /api/readings`：保存排盘记录，请求体 `{ kind, title, payload, locale }`；服务端校验类型、标题长度、语言和 JSON payload 大小。
+- `GET /api/readings/:id`：读取单条记录；只返回属于当前账号的记录，别人的记录返回 404。
+- `DELETE /api/readings/:id`：删除单条记录；同样校验归属权。
+- 网页用 Cookie 会话，App 用 `Authorization: Bearer <token>`，两种方式共用同一套接口与账号数据。未登录时 App 仍可离线排盘，仅保存/读取存盘需要登录。

@@ -12,6 +12,8 @@ COPY package.json pnpm-lock.yaml* pnpm-workspace.yaml turbo.json tsconfig.base.j
 COPY apps/web/package.json apps/web/
 COPY packages/core/package.json packages/core/
 COPY packages/content/package.json packages/content/
+COPY packages/api/package.json packages/api/
+COPY packages/db/package.json packages/db/
 RUN pnpm install --filter web... --frozen-lockfile=false
 
 FROM deps AS build

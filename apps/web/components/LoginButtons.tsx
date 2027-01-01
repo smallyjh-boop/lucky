@@ -10,17 +10,30 @@ import type { Locale, Messages } from '@lucky/content';
 import { authClient } from '@/lib/auth-client';
 import type { LoginProvider } from '@/lib/auth';
 
-export function LoginButtons({ providers, locale, t }: { providers: LoginProvider[]; locale: Locale; t: Messages['auth'] }) {
+export function LoginButtons({
+  providers,
+  locale,
+  t,
+  mobile,
+}: {
+  providers: LoginProvider[];
+  locale: Locale;
+  t: Messages['auth'];
+  mobile?: string;
+}) {
   const [busy, setBusy] = useState<LoginProvider | null>(null);
   const [failed, setFailed] = useState(false);
 
   async function signIn(provider: LoginProvider) {
     setBusy(provider);
     setFailed(false);
+    const completePath = `/api/mobile/auth/complete?state=${encodeURIComponent(mobile ?? '')}`;
     const { error } = await authClient.signIn.social({
       provider,
-      callbackURL: `/${locale}/me`,
-      errorCallbackURL: `/${locale}/login?error=1`,
+      callbackURL: mobile ? completePath : `/${locale}/me`,
+      errorCallbackURL: mobile
+        ? `/${locale}/login?error=1&mobile=${encodeURIComponent(mobile)}`
+        : `/${locale}/login?error=1`,
     });
     if (error) {
       setFailed(true);

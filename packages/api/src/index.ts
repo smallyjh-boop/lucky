@@ -1,6 +1,7 @@
 /**
  * 三端共享的接口类型。阶段 2 接入 tRPC 后，这里会导出路由类型。
  */
+export * from './readings.ts';
 
 export type Channel = 'ios' | 'android' | 'stripe' | 'promptpay';
 export type EntitlementKey = 'premium';

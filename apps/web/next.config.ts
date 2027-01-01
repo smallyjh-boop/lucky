@@ -10,7 +10,7 @@ const nextConfig: NextConfig = {
   // monorepo：从仓库根目录追踪依赖，standalone 产物里才会包含 packages/*
   outputFileTracingRoot: path.resolve(process.cwd(), '../..'),
   // 共享包以 TypeScript 源码形式发布，由 Next.js 负责编译
-  transpilePackages: ['@lucky/core', '@lucky/content'],
+  transpilePackages: ['@lucky/core', '@lucky/content', '@lucky/api', '@lucky/db'],
   poweredByHeader: false,
   // 不使用依赖原生模块（sharp）的图片优化，保证产物可以跨 CPU 架构运行
   images: { unoptimized: true },

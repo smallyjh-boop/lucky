@@ -2,8 +2,11 @@ import type { Metadata } from 'next';
 import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { getMessages } from '@lucky/content';
+import { listReadings, type SavedReading } from '@lucky/api';
+import { SavedReadings } from '@/components/SavedReadings';
 import { SignOutButton } from '@/components/SignOutButton';
 import { auth, isPlaceholderEmail } from '@/lib/auth';
+import { readingStore } from '@/lib/readings-db';
 import { resolveLocale } from '@/lib/site';
 
 type Props = { params: Promise<{ locale: string }> };
@@ -17,10 +20,19 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
 
 export default async function MePage({ params }: Props) {
   const locale = await resolveLocale(params);
-  const t = getMessages(locale).auth;
+  const m = getMessages(locale);
+  const t = m.auth;
   const session = await auth.api.getSession({ headers: await headers() }).catch(() => null);
   if (!session) redirect(`/${locale}/login`);
   const { user } = session;
+
+  let readings: SavedReading[] = [];
+  let loadFailed = false;
+  try {
+    readings = await listReadings(readingStore, user.id);
+  } catch {
+    loadFailed = true;
+  }
 
   return (
     <article className="tool narrow">
@@ -40,7 +52,7 @@ export default async function MePage({ params }: Props) {
         </div>
       </section>
       <h2>{t.savedCharts}</h2>
-      <p className="hint">{t.comingSoon}</p>
+      <SavedReadings locale={locale} m={m} initialReadings={readings} loadFailed={loadFailed} />
       <SignOutButton locale={locale} label={t.logout} />
     </article>
   );

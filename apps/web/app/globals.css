@@ -1173,3 +1173,89 @@ a {
   justify-self: start;
   text-decoration: underline;
 }
+
+.link-button:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.link-button.danger {
+  color: var(--fire);
+}
+
+.saved-section {
+  display: grid;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
+.saved-pending {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 12px 16px;
+}
+
+.saved-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  gap: 10px;
+}
+
+.saved-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 12px 16px;
+}
+
+.saved-item p {
+  margin: 0;
+}
+
+.saved-title {
+  font-weight: 600;
+}
+
+.saved-actions {
+  display: flex;
+  gap: 14px;
+}
+
+.saved-detail {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 16px;
+}
+
+.saved-detail h3 {
+  margin-top: 0;
+}
+
+.saved-pillars {
+  margin-top: 12px;
+}
+
+.save-row {
+  display: grid;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.save-row .button.secondary {
+  margin-top: 0;
+  justify-self: start;
+}
