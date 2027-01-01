@@ -1,14 +1,14 @@
 import type { Metadata, Viewport } from 'next';
 import Link from 'next/link';
-import { Noto_Sans_Thai } from 'next/font/google';
+import '@fontsource/noto-sans-thai/400.css';
+import '@fontsource/noto-sans-thai/600.css';
+import '@fontsource/noto-sans-thai/700.css';
 import { LOCALES, LOCALE_META, getMessages } from '@lucky/content';
 import { LanguageSwitcher } from '@/components/LanguageSwitcher';
 import { UserMenu } from '@/components/UserMenu';
 import { IS_STAGING, SITE_URL, alternatesFor, resolveLocale } from '@/lib/site';
 import { TOOL_PATHS, navTools, toolLabel } from '@/lib/tools';
 import '../globals.css';
-
-const thaiFont = Noto_Sans_Thai({ subsets: ['thai', 'latin'], weight: ['400', '600', '700'], display: 'swap' });
 
 type Props = { children: React.ReactNode; params: Promise<{ locale: string }> };
 
@@ -36,7 +36,7 @@ export default async function LocaleLayout({ children, params }: Props) {
   const m = getMessages(locale);
   return (
     <html lang={LOCALE_META[locale].htmlLang}>
-      <body className={thaiFont.className}>
+      <body>
         {IS_STAGING && <div className="beta-banner">{m.common.betaBanner}</div>}
         <header className="site-header">
           <Link href={`/${locale}`} className="brand">
