@@ -1259,3 +1259,87 @@ a {
   margin-top: 0;
   justify-self: start;
 }
+
+/* 订阅与定价 */
+.subscription-card,
+.subscription-status {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 16px;
+  margin: 20px 0;
+}
+
+.subscription-card h2,
+.subscription-status h2 {
+  margin-top: 0;
+  font-size: 18px;
+}
+
+.subscription-card p,
+.subscription-status p {
+  margin: 4px 0;
+}
+
+.plan-name .badge {
+  margin-left: 0;
+}
+
+.badge.pro {
+  background: var(--accent);
+}
+
+.plan-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 16px;
+  margin: 20px 0;
+}
+
+.plan-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 20px;
+  display: grid;
+  gap: 8px;
+  align-content: start;
+}
+
+.plan-card h2 {
+  margin: 0;
+  font-size: 20px;
+}
+
+.plan-card p {
+  margin: 0;
+  color: var(--muted);
+}
+
+.plan-card .button {
+  margin-top: 8px;
+  text-align: center;
+}
+
+.plan-card .button:disabled,
+.plan-manage .button:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.plan-manage {
+  margin: 12px 0;
+}
+
+.plan-manage .button.secondary {
+  margin-top: 0;
+}
+
+.plan-features {
+  padding-left: 20px;
+  margin: 8px 0 16px;
+}
+
+.plan-features li {
+  margin: 4px 0;
+}

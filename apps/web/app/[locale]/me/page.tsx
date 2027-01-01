@@ -1,11 +1,15 @@
 import type { Metadata } from 'next';
+import Link from 'next/link';
 import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { getMessages } from '@lucky/content';
 import { listReadingsPage, type SavedReadingListPage } from '@lucky/api';
+import { buildBillingStatus, readBillingConfig, type SubscriptionRecord } from '@lucky/api/billing';
 import { SavedReadings } from '@/components/SavedReadings';
 import { SignOutButton } from '@/components/SignOutButton';
 import { auth, isPlaceholderEmail } from '@/lib/auth';
+import { billingStore } from '@/lib/billing-db';
+import { formatBillingDate, subscriptionStatusLabel } from '@/lib/billing-ui';
 import { readingStore } from '@/lib/readings-db';
 import { resolveLocale } from '@/lib/site';
 
@@ -33,6 +37,16 @@ export default async function MePage({ params }: Props) {
     // The list offers a retry if the initial read failed.
   }
 
+  let subscription: SubscriptionRecord | null = null;
+  try {
+    subscription = await billingStore.getLatestSubscription(user.id);
+  } catch {
+    // 订阅状态读取失败时按免费版展示，不影响账号页其他内容
+  }
+  const billingStatus = buildBillingStatus(readBillingConfig(process.env), subscription);
+  const st = m.subscription;
+  const periodDate = formatBillingDate(billingStatus.currentPeriodEnd, locale);
+
   return (
     <article className="tool narrow">
       <h1>{t.meTitle}</h1>
@@ -49,6 +63,31 @@ export default async function MePage({ params }: Props) {
           <p className="profile-name">{user.name}</p>
           {!isPlaceholderEmail(user.email) && <p className="hint">{user.email}</p>}
         </div>
+      </section>
+      <section className="subscription-card">
+        <h2>{st.meSectionTitle}</h2>
+        <p className="plan-name">
+          <span className={`badge${billingStatus.plan === 'pro' ? ' pro' : ''}`}>
+            {billingStatus.plan === 'pro' ? st.planPro : st.planFree}
+          </span>
+        </p>
+        <p className="hint">
+          {st.statusLabel}: {subscriptionStatusLabel(billingStatus.status, st)}
+        </p>
+        {periodDate && (
+          <p className="hint">
+            {(billingStatus.cancelAtPeriodEnd || billingStatus.plan !== 'pro'
+              ? st.endsOn
+              : st.renewsOn
+            ).replace('{date}', periodDate)}
+          </p>
+        )}
+        {billingStatus.cancelAtPeriodEnd && billingStatus.plan === 'pro' && (
+          <p className="hint">{st.cancelAtPeriodEnd}</p>
+        )}
+        <Link className="button secondary" href={`/${locale}/subscription`}>
+          {st.viewPlans}
+        </Link>
       </section>
       <h2>{t.savedCharts}</h2>
       <SavedReadings key={user.id} locale={locale} m={m} initialPage={page} />

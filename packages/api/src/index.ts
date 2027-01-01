@@ -3,6 +3,7 @@
  */
 export * from './readings.ts';
 export * from './http-security.ts';
+export * from './billing.ts';
 
 export type Channel = 'ios' | 'android' | 'stripe' | 'promptpay';
 export type EntitlementKey = 'premium';

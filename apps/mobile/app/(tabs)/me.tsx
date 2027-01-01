@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useRouter } from 'expo-router';
 import type { MobileUser, SavedReading } from '@lucky/api';
 import { appendReadingPage } from '@lucky/api/readings';
 import { deviceLocale, t } from '../../lib/i18n';
@@ -37,8 +38,9 @@ function pillarsOf(reading: SavedReading): Array<{ key: 'year' | 'month' | 'day'
 }
 
 export default function MeScreen() {
+  const router = useRouter();
   const { current } = useCurrentReading();
-  const { auth, saved } = t;
+  const { auth, saved, subscription: sub } = t;
   const [user, setUser] = useState<MobileUser | null | undefined>(undefined);
   const [readings, setReadings] = useState<SavedReading[]>([]);
   const [nextOffset, setNextOffset] = useState<number | null>(0);
@@ -215,6 +217,15 @@ export default function MeScreen() {
           </Pressable>
         </View>
       )}
+
+      <Pressable
+        style={styles.card}
+        accessibilityRole="button"
+        onPress={() => router.push('/subscription')}
+      >
+        <Text style={styles.itemTitle}>{sub.meSectionTitle}</Text>
+        <Text style={styles.link}>{sub.viewPlans}</Text>
+      </Pressable>
 
       {user && (
         <>

@@ -228,3 +228,52 @@ export const mobileSessions = pgTable(
     index('mobile_sessions_expires_idx').on(t.expiresAt),
   ],
 );
+
+/**
+ * 用户与 Stripe Customer 的映射：三端共用同一个账号，
+ * 首次订阅时创建 Customer，之后复用，避免重复客户导致订阅无法合并。
+ */
+export const billingCustomers = pgTable('billing_customers', {
+  userId: text('user_id')
+    .primaryKey()
+    .references(() => authUser.id, { onDelete: 'cascade' }),
+  stripeCustomerId: text('stripe_customer_id').notNull().unique(),
+  createdAt: createdAt(),
+  updatedAt: updatedAt(),
+});
+
+/**
+ * 共享订阅（Pro 月付 / 年付）：由 Stripe Webhook 写入，后端是唯一真实来源。
+ * stripeSubscriptionId 唯一；同一用户可能保留多条历史订阅记录，权益按最新一条判定。
+ */
+export const subscriptions = pgTable(
+  'subscriptions',
+  {
+    id: id(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => authUser.id, { onDelete: 'cascade' }),
+    stripeCustomerId: text('stripe_customer_id'),
+    stripeSubscriptionId: text('stripe_subscription_id').notNull(),
+    priceId: text('price_id'),
+    plan: text('plan').notNull().default('pro'), // free / pro（订阅记录只存 pro）
+    interval: text('interval'), // month / year
+    status: text('status').notNull(), // active / trialing / past_due / canceled / incomplete ...
+    currentPeriodEnd: timestamp('current_period_end', { withTimezone: true }),
+    cancelAtPeriodEnd: boolean('cancel_at_period_end').notNull().default(false),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    uniqueIndex('subscriptions_stripe_subscription_uq').on(t.stripeSubscriptionId),
+    index('subscriptions_user_idx').on(t.userId),
+    index('subscriptions_customer_idx').on(t.stripeCustomerId),
+  ],
+);
+
+/** Stripe Webhook 事件幂等表：以 event.id 为主键，重复投递只处理一次 */
+export const stripeWebhookEvents = pgTable('stripe_webhook_events', {
+  eventId: text('event_id').primaryKey(),
+  type: text('type').notNull(),
+  processedAt: timestamp('processed_at', { withTimezone: true }).notNull().defaultNow(),
+});

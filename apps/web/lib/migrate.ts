@@ -80,6 +80,38 @@ CREATE TABLE IF NOT EXISTS mobile_sessions (
 CREATE INDEX IF NOT EXISTS mobile_sessions_user_idx ON mobile_sessions (user_id);
 CREATE INDEX IF NOT EXISTS mobile_sessions_expires_idx ON mobile_sessions (expires_at);
 
+-- 共享订阅与支付（Stripe）：用户 Customer 映射、订阅记录与 Webhook 事件幂等
+CREATE TABLE IF NOT EXISTS billing_customers (
+  user_id text PRIMARY KEY REFERENCES "user"(id) ON DELETE CASCADE,
+  stripe_customer_id text NOT NULL UNIQUE,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS subscriptions (
+  id text PRIMARY KEY,
+  user_id text NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+  stripe_customer_id text,
+  stripe_subscription_id text NOT NULL,
+  price_id text,
+  plan text NOT NULL DEFAULT 'pro',
+  "interval" text,
+  status text NOT NULL,
+  current_period_end timestamptz,
+  cancel_at_period_end boolean NOT NULL DEFAULT false,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS subscriptions_stripe_subscription_uq ON subscriptions (stripe_subscription_id);
+CREATE INDEX IF NOT EXISTS subscriptions_user_idx ON subscriptions (user_id);
+CREATE INDEX IF NOT EXISTS subscriptions_customer_idx ON subscriptions (stripe_customer_id);
+
+CREATE TABLE IF NOT EXISTS stripe_webhook_events (
+  event_id text PRIMARY KEY,
+  type text NOT NULL,
+  processed_at timestamptz NOT NULL DEFAULT now()
+);
+
 DO $$
 BEGIN
   IF to_regclass('"user"') IS NOT NULL THEN
@@ -107,6 +139,18 @@ BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'mobile_sessions_user_id_fkey') THEN
       ALTER TABLE mobile_sessions
         ADD CONSTRAINT mobile_sessions_user_id_fkey FOREIGN KEY (user_id) REFERENCES "user"(id) ON DELETE CASCADE;
+    END IF;
+
+    DELETE FROM subscriptions WHERE user_id NOT IN (SELECT id FROM "user");
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'subscriptions_user_id_fkey') THEN
+      ALTER TABLE subscriptions
+        ADD CONSTRAINT subscriptions_user_id_fkey FOREIGN KEY (user_id) REFERENCES "user"(id) ON DELETE CASCADE;
+    END IF;
+
+    DELETE FROM billing_customers WHERE user_id NOT IN (SELECT id FROM "user");
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'billing_customers_user_id_fkey') THEN
+      ALTER TABLE billing_customers
+        ADD CONSTRAINT billing_customers_user_id_fkey FOREIGN KEY (user_id) REFERENCES "user"(id) ON DELETE CASCADE;
     END IF;
   END IF;
 END $$;
