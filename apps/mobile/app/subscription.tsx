@@ -1,11 +1,21 @@
-import { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { useRouter } from 'expo-router';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  AppState,
+  type AppStateStatus,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
+import { useFocusEffect, useRouter } from 'expo-router';
 import * as WebBrowser from 'expo-web-browser';
 import type { BillingStatusResponse } from '@lucky/api/billing';
 import type { MobileUser } from '@lucky/api';
 import { deviceLocale, t } from '../lib/i18n';
 import { clearSession, getSession, signInWithWeb } from '../lib/auth';
+import { shouldRefreshOnAppStateChange, shouldRefreshOnFocus } from '../lib/billing-refresh';
 import {
   BillingRequestError,
   createBillingCheckout,
@@ -32,9 +42,27 @@ export default function SubscriptionScreen() {
   const [busy, setBusy] = useState<BusyAction>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const userRef = useRef<MobileUser | null | undefined>(undefined);
+  const mountedRef = useRef(true);
+  const loadSeqRef = useRef(0);
+  const appStateRef = useRef<AppStateStatus>(AppState.currentState);
+  const focusedOnceRef = useRef(false);
+
+  useEffect(() => {
+    userRef.current = user;
+  }, [user]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const handleSessionExpired = useCallback(async () => {
     await clearSession();
+    if (!mountedRef.current) return;
+    userRef.current = null;
     setUser(null);
     setStatus(null);
     setMessage(null);
@@ -42,19 +70,25 @@ export default function SubscriptionScreen() {
   }, [auth.sessionExpired]);
 
   const loadStatus = useCallback(async () => {
+    const seq = loadSeqRef.current + 1;
+    loadSeqRef.current = seq;
     setLoading(true);
     setError(null);
     try {
       const next = await getBillingStatus();
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setStatus(next);
     } catch (err) {
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
+      // 读取失败时清空旧状态，展示错误与重试而不是误显示为免费版
+      setStatus(null);
       if (err instanceof BillingRequestError && err.status === 401) {
         await handleSessionExpired();
       } else {
         setError(s.loadFailed);
       }
     } finally {
-      setLoading(false);
+      if (mountedRef.current && seq === loadSeqRef.current) setLoading(false);
     }
   }, [handleSessionExpired, s.loadFailed]);
 
@@ -63,6 +97,7 @@ export default function SubscriptionScreen() {
     (async () => {
       const sessionUser = await getSession();
       if (!active) return;
+      userRef.current = sessionUser;
       setUser(sessionUser);
       if (sessionUser) await loadStatus();
     })();
@@ -70,6 +105,30 @@ export default function SubscriptionScreen() {
       active = false;
     };
   }, [loadStatus]);
+
+  // 从系统浏览器 / 后台回到 App 时刷新订阅状态（Android 下 openBrowserAsync 可能提前返回）
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (nextState) => {
+      const previous = appStateRef.current;
+      appStateRef.current = nextState;
+      if (shouldRefreshOnAppStateChange(previous, nextState) && userRef.current) {
+        void loadStatus();
+      }
+    });
+    return () => subscription.remove();
+  }, [loadStatus]);
+
+  // 页面重新获得焦点时刷新（例如从其他页面返回订阅页）
+  useFocusEffect(
+    useCallback(() => {
+      const alreadyFocused = focusedOnceRef.current;
+      focusedOnceRef.current = true;
+      if (shouldRefreshOnFocus(alreadyFocused) && userRef.current) {
+        void loadStatus();
+      }
+      return undefined;
+    }, [loadStatus]),
+  );
 
   async function login() {
     setBusy('login');
@@ -81,6 +140,7 @@ export default function SubscriptionScreen() {
         setMessage(auth.loginCancelled);
         return;
       }
+      userRef.current = result.user;
       setUser(result.user);
       await loadStatus();
     } catch {
@@ -104,6 +164,8 @@ export default function SubscriptionScreen() {
         await handleSessionExpired();
       } else if (err instanceof BillingRequestError && err.code === 'billing_not_configured') {
         setError(s.notConfigured);
+      } else if (err instanceof BillingRequestError && err.code === 'already_subscribed') {
+        setError(s.alreadySubscribed);
       } else {
         setError(s.checkoutFailed);
       }
@@ -217,7 +279,7 @@ export default function SubscriptionScreen() {
               </>
             ) : (
               <Pressable style={styles.linkButton} onPress={() => void loadStatus()} disabled={working}>
-                <Text style={styles.link}>{s.loadFailed}</Text>
+                <Text style={styles.link}>{loading ? s.loading : s.retry}</Text>
               </Pressable>
             )}
           </View>

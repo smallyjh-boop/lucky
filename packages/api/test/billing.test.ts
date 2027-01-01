@@ -4,11 +4,16 @@ import {
   buildBillingStatus,
   buildCheckoutUrls,
   buildPortalReturnUrl,
+  choosePrimarySubscription,
   computeEntitlement,
   createBillingCheckout,
   createBillingPortal,
+  findIntervalForPrice,
+  getBillingConfigurationError,
   handleStripeWebhookEvent,
+  isNewerSubscriptionEvent,
   isStripeConfigured,
+  isStripeEventLike,
   parseStripeSignatureHeader,
   readBillingConfig,
   StripeApiError,
@@ -20,6 +25,7 @@ import {
   type BillingStore,
   type BillingWebhookStore,
   type StripeEventLike,
+  type SubscriptionEventMarker,
   type SubscriptionRecord,
   type SubscriptionUpsert,
 } from '../src/billing.ts';
@@ -40,6 +46,8 @@ function subscription(overrides: Partial<SubscriptionRecord> = {}): Subscription
     status: 'active',
     currentPeriodEnd: FUTURE,
     cancelAtPeriodEnd: false,
+    lastEventCreated: null,
+    lastEventId: null,
     createdAt: NOW,
     updatedAt: NOW,
     ...overrides,
@@ -56,8 +64,15 @@ function fullConfig(overrides: Partial<BillingConfig> = {}): BillingConfig {
   };
 }
 
-function event(id: string, type: string, object: Record<string, unknown>): StripeEventLike {
-  return { id, type, data: { object } };
+let eventClock = 1_800_000_000;
+
+function event(
+  id: string,
+  type: string,
+  object: Record<string, unknown>,
+  created: number = ++eventClock,
+): StripeEventLike {
+  return { id, type, created, data: { object } };
 }
 
 function stripeSubscriptionObject(overrides: Record<string, unknown> = {}): Record<string, unknown> {
@@ -78,41 +93,60 @@ class MemoryBillingStore implements BillingStore {
   readonly customers = new Map<string, string>();
   readonly events = new Set<string>();
   private seq = 0;
+  private queue: Promise<unknown> = Promise.resolve();
 
   private webhookStore(): BillingWebhookStore {
     return {
-      findSubscriptionByStripeId: async (id) => this.subscriptions.get(id) ?? null,
-      upsertSubscription: async (input) => this.upsert(input),
-      updateSubscriptionStatusByStripeId: async (id, status) => {
+      // 与数据库实现一致：事务由 processWebhookEvent 串行化，相当于事务级 advisory lock + 行锁
+      lockSubscription: async () => {},
+      findSubscriptionByStripeId: async (id) => {
         const row = this.subscriptions.get(id);
-        if (!row) return false;
-        this.seq += 1;
-        this.subscriptions.set(id, { ...row, status, updatedAt: new Date(NOW.getTime() + this.seq * 1000) });
-        return true;
+        return row ? { ...row } : null;
       },
-      saveCustomerId: async (userId, customerId) => {
-        this.customers.set(userId, customerId);
+      findCustomerOwner: async (customerId) => {
+        for (const [userId, storedCustomerId] of this.customers) {
+          if (storedCustomerId === customerId) return userId;
+        }
+        return null;
+      },
+      upsertSubscription: async (input, marker) => {
+        this.upsert(input, marker);
+      },
+      updateSubscriptionStatusByStripeId: async (id, status, marker) => {
+        const row = this.subscriptions.get(id);
+        if (!row || !isNewerSubscriptionEvent(row, marker)) return false;
+        this.seq += 1;
+        const stamp = new Date(NOW.getTime() + this.seq * 1000);
+        this.subscriptions.set(id, {
+          ...row,
+          status,
+          lastEventCreated: marker.eventCreated,
+          lastEventId: marker.eventId,
+          updatedAt: stamp,
+        });
+        return true;
       },
     };
   }
 
-  private upsert(input: SubscriptionUpsert): void {
+  private upsert(input: SubscriptionUpsert, marker: SubscriptionEventMarker): void {
     const existing = this.subscriptions.get(input.stripeSubscriptionId);
+    if (existing && !isNewerSubscriptionEvent(existing, marker)) return;
     this.seq += 1;
     const stamp = new Date(NOW.getTime() + this.seq * 1000);
     this.subscriptions.set(input.stripeSubscriptionId, {
       id: existing?.id ?? `row-${this.seq}`,
       createdAt: existing?.createdAt ?? stamp,
       updatedAt: stamp,
+      lastEventCreated: marker.eventCreated,
+      lastEventId: marker.eventId,
       ...input,
     });
   }
 
   async getLatestSubscription(userId: string): Promise<SubscriptionRecord | null> {
-    const rows = [...this.subscriptions.values()]
-      .filter((row) => row.userId === userId)
-      .sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime());
-    return rows[0] ?? null;
+    const rows = [...this.subscriptions.values()].filter((row) => row.userId === userId);
+    return choosePrimarySubscription(rows, NOW);
   }
 
   async getCustomerIdForUser(userId: string): Promise<string | null> {
@@ -128,24 +162,29 @@ class MemoryBillingStore implements BillingStore {
     type: string,
     apply: (store: BillingWebhookStore) => Promise<void>,
   ): Promise<'processed' | 'duplicate'> {
-    if (this.events.has(eventId)) return 'duplicate';
-    const subscriptionSnapshot = new Map(
-      [...this.subscriptions.entries()].map(([key, value]) => [key, { ...value }]),
-    );
-    const customerSnapshot = new Map(this.customers);
-    const seqSnapshot = this.seq;
-    try {
-      await apply(this.webhookStore());
-      this.events.add(eventId);
-      return 'processed';
-    } catch (error) {
-      this.subscriptions.clear();
-      for (const [key, value] of subscriptionSnapshot) this.subscriptions.set(key, value);
-      this.customers.clear();
-      for (const [key, value] of customerSnapshot) this.customers.set(key, value);
-      this.seq = seqSnapshot;
-      throw error;
-    }
+    const run = async (): Promise<'processed' | 'duplicate'> => {
+      if (this.events.has(eventId)) return 'duplicate';
+      const subscriptionSnapshot = new Map(
+        [...this.subscriptions.entries()].map(([key, value]) => [key, { ...value }]),
+      );
+      const customerSnapshot = new Map(this.customers);
+      const seqSnapshot = this.seq;
+      try {
+        await apply(this.webhookStore());
+        this.events.add(eventId);
+        return 'processed';
+      } catch (error) {
+        this.subscriptions.clear();
+        for (const [key, value] of subscriptionSnapshot) this.subscriptions.set(key, value);
+        this.customers.clear();
+        for (const [key, value] of customerSnapshot) this.customers.set(key, value);
+        this.seq = seqSnapshot;
+        throw error;
+      }
+    };
+    const result = this.queue.then(run, run);
+    this.queue = result.catch(() => undefined);
+    return result;
   }
 }
 
@@ -184,15 +223,95 @@ test('权益判断：已设置到期取消但尚未到期仍保留 pro；过期�
   assert.equal(expired.plan, 'free');
 });
 
-test('未配置 Stripe 时：configured=false 且状态查询不崩溃', () => {
+test('未配置 Stripe 时：configured=false、configurationError 给出原因且状态查询不崩溃', () => {
   const config = readBillingConfig({});
   assert.equal(isStripeConfigured(config), false);
+  assert.equal(getBillingConfigurationError(config), 'missing_secret_key');
   const status = buildBillingStatus(config, null, NOW);
   assert.equal(status.configured, false);
+  assert.equal(status.configurationError, 'missing_secret_key');
   assert.equal(status.plan, 'free');
   assert.deepEqual(status.availableIntervals, []);
-  assert.equal(buildBillingStatus(fullConfig(), subscription(), NOW).configured, true);
-  assert.deepEqual(buildBillingStatus(fullConfig(), subscription(), NOW).availableIntervals, ['month', 'year']);
+
+  const missingWebhook = fullConfig({ webhookSecret: null });
+  assert.equal(isStripeConfigured(missingWebhook), false);
+  assert.equal(getBillingConfigurationError(missingWebhook), 'missing_webhook_secret');
+  const webhookStatus = buildBillingStatus(missingWebhook, null, NOW);
+  assert.equal(webhookStatus.configured, false);
+  assert.equal(webhookStatus.configurationError, 'missing_webhook_secret');
+
+  const missingPrice = fullConfig({ prices: { month: null, year: null } });
+  assert.equal(isStripeConfigured(missingPrice), false);
+  assert.equal(getBillingConfigurationError(missingPrice), 'missing_price');
+  assert.equal(buildBillingStatus(missingPrice, null, NOW).configurationError, 'missing_price');
+
+  const ready = buildBillingStatus(fullConfig(), subscription(), NOW);
+  assert.equal(ready.configured, true);
+  assert.equal(ready.configurationError, null);
+  assert.equal(ready.plan, 'pro');
+  assert.deepEqual(ready.availableIntervals, ['month', 'year']);
+});
+
+test('订阅选择：优先有效订阅（到期时间倒序、active 优先），无有效订阅才按更新时间展示', () => {
+  const validAnnual = subscription({
+    id: 'row-annual',
+    stripeSubscriptionId: 'sub_annual',
+    interval: 'year',
+    currentPeriodEnd: new Date('2026-12-31T00:00:00.000Z'),
+    updatedAt: new Date('2026-05-01T00:00:00.000Z'),
+  });
+  const validMonthly = subscription({
+    id: 'row-monthly',
+    stripeSubscriptionId: 'sub_monthly',
+    currentPeriodEnd: FUTURE,
+    updatedAt: new Date('2026-05-20T00:00:00.000Z'),
+  });
+  const newerInvalid = subscription({
+    id: 'row-canceled',
+    stripeSubscriptionId: 'sub_canceled',
+    status: 'canceled',
+    updatedAt: new Date('2026-05-30T00:00:00.000Z'),
+  });
+  const expired = subscription({
+    id: 'row-expired',
+    stripeSubscriptionId: 'sub_expired',
+    currentPeriodEnd: PAST,
+    updatedAt: new Date('2026-05-10T00:00:00.000Z'),
+  });
+
+  // 新写入的无效记录（更新时间更晚）不能掩盖仍有效的订阅
+  assert.equal(choosePrimarySubscription([newerInvalid, expired, validMonthly, validAnnual], NOW)?.id, 'row-annual');
+  assert.equal(choosePrimarySubscription([expired, validMonthly], NOW)?.id, 'row-monthly');
+
+  // 到期时间相同时 active 优先于 trialing
+  const sameEndActive = subscription({ id: 'row-a', status: 'active' });
+  const sameEndTrialing = subscription({ id: 'row-b', status: 'trialing' });
+  assert.equal(choosePrimarySubscription([sameEndTrialing, sameEndActive], NOW)?.id, 'row-a');
+
+  // 没有有效订阅时回退到最近更新的无效记录
+  assert.equal(choosePrimarySubscription([newerInvalid, expired], NOW)?.id, 'row-canceled');
+  assert.equal(choosePrimarySubscription([], NOW), null);
+});
+
+test('Webhook 事件解析：created 必填且为合法 Unix 秒；水位按 (created, id) 递增判断', () => {
+  assert.equal(isStripeEventLike({ id: 'evt_1', type: 'ping', data: { object: {} } }), false);
+  assert.equal(isStripeEventLike({ id: 'evt_1', type: 'ping', created: 0, data: { object: {} } }), false);
+  assert.equal(isStripeEventLike({ id: 'evt_1', type: 'ping', created: 1.5, data: { object: {} } }), false);
+  assert.equal(isStripeEventLike({ id: 'evt_1', type: 'ping', created: 100, data: { object: {} } }), true);
+
+  const existing = { lastEventCreated: new Date(200 * 1000), lastEventId: 'evt_b' };
+  assert.equal(isNewerSubscriptionEvent(existing, { eventId: 'evt_z', eventCreated: new Date(200 * 1000) }), true);
+  assert.equal(isNewerSubscriptionEvent(existing, { eventId: 'evt_a', eventCreated: new Date(200 * 1000) }), false);
+  assert.equal(isNewerSubscriptionEvent(existing, { eventId: 'evt_z', eventCreated: new Date(199 * 1000) }), false);
+  assert.equal(isNewerSubscriptionEvent(existing, { eventId: 'evt_a', eventCreated: new Date(201 * 1000) }), true);
+  assert.equal(isNewerSubscriptionEvent(null, { eventId: 'evt_a', eventCreated: new Date(1 * 1000) }), true);
+  assert.equal(
+    isNewerSubscriptionEvent({ lastEventCreated: null, lastEventId: null }, {
+      eventId: 'evt_a',
+      eventCreated: new Date(1 * 1000),
+    }),
+    true,
+  );
 });
 
 /* ---------------- 配置与参数校验 ---------------- */
@@ -211,8 +330,16 @@ test('配置读取：价格白名单、站点地址规范化与 APP_URL 别名',
   assert.equal(isStripeConfigured(config), true);
 
   assert.equal(readBillingConfig({ STRIPE_SECRET_KEY: 'sk', APP_URL: 'https://app.example/' }).siteUrl, 'https://app.example');
-  const noPrices = readBillingConfig({ STRIPE_SECRET_KEY: 'sk' });
+  assert.equal(findIntervalForPrice(config, 'price_m'), 'month');
+  assert.equal(findIntervalForPrice(config, 'price_other'), null);
+  assert.equal(findIntervalForPrice(config, null), null);
+
+  const noWebhook = readBillingConfig({ STRIPE_SECRET_KEY: 'sk', STRIPE_PRICE_PRO_MONTHLY: 'price_m' });
+  assert.equal(isStripeConfigured(noWebhook), false);
+  assert.equal(getBillingConfigurationError(noWebhook), 'missing_webhook_secret');
+  const noPrices = readBillingConfig({ STRIPE_SECRET_KEY: 'sk', STRIPE_WEBHOOK_SECRET: 'whsec' });
   assert.equal(isStripeConfigured(noPrices), false);
+  assert.equal(getBillingConfigurationError(noPrices), 'missing_price');
 });
 
 test('Checkout 参数校验：interval/price 白名单、locale 与价格未配置', () => {
@@ -294,125 +421,457 @@ test('Webhook 签名校验：合法签名通过，篡改/错误密钥/过期/缺
 
 /* ---------------- Webhook 事件状态迁移与幂等 ---------------- */
 
-test('Webhook：checkout 完成绑定客户，subscription.created/updated 生效，deleted 取消，重复事件幂等', async () => {
+test('Webhook：checkout 完成只建 incomplete 占位且不新建绑定，subscription 生命周期生效，重复事件幂等', async () => {
   const store = new MemoryBillingStore();
+  await store.saveCustomerId('user-1', 'cus_1');
 
-  const completed = event('evt_checkout', 'checkout.session.completed', {
-    mode: 'subscription',
-    customer: 'cus_1',
-    subscription: 'sub_1',
-    client_reference_id: 'user-1',
-    metadata: { userId: 'user-1', interval: 'month', priceId: 'price_month' },
-  });
-  assert.equal(await handleStripeWebhookEvent(store, completed), 'processed');
+  const completed = event(
+    'evt_checkout',
+    'checkout.session.completed',
+    {
+      mode: 'subscription',
+      customer: 'cus_1',
+      subscription: 'sub_1',
+      client_reference_id: 'user-1',
+      metadata: { userId: 'user-1', interval: 'month', priceId: 'price_month' },
+    },
+    100,
+  );
+  assert.equal(await handleStripeWebhookEvent(store, completed, fullConfig()), 'processed');
   assert.equal(store.customers.get('user-1'), 'cus_1');
-  assert.equal((await store.getLatestSubscription('user-1'))?.status, 'incomplete');
-  assert.equal(computeEntitlement(await store.getLatestSubscription('user-1'), NOW).plan, 'free');
+  assert.equal(store.customers.size, 1);
+  const placeholder = await store.getLatestSubscription('user-1');
+  assert.equal(placeholder?.status, 'incomplete');
+  assert.equal(placeholder?.lastEventCreated?.getTime(), 0);
+  assert.equal(computeEntitlement(placeholder, NOW).plan, 'free');
 
   // 重复投递同一 event.id 不再执行
-  assert.equal(await handleStripeWebhookEvent(store, completed), 'duplicate');
+  assert.equal(await handleStripeWebhookEvent(store, completed, fullConfig()), 'duplicate');
 
-  const created = event('evt_sub_created', 'customer.subscription.created', stripeSubscriptionObject());
-  assert.equal(await handleStripeWebhookEvent(store, created), 'processed');
+  // subscription.created 的 created 可以早于占位事件，占位不推进水位所以不会被阻塞
+  const created = event('evt_sub_created', 'customer.subscription.created', stripeSubscriptionObject(), 90);
+  assert.equal(await handleStripeWebhookEvent(store, created, fullConfig()), 'processed');
   let latest = await store.getLatestSubscription('user-1');
   assert.equal(latest?.status, 'active');
   assert.equal(latest?.priceId, 'price_month');
   assert.equal(latest?.interval, 'month');
   assert.equal(latest?.currentPeriodEnd?.toISOString(), FUTURE.toISOString());
+  assert.equal(latest?.lastEventCreated?.getTime(), 90 * 1000);
+  assert.equal(latest?.lastEventId, 'evt_sub_created');
   assert.equal(computeEntitlement(latest, NOW).plan, 'pro');
+
+  // 迟到的 checkout.session.completed 不覆盖状态也不推进水位
+  const lateCheckout = event(
+    'evt_checkout_late',
+    'checkout.session.completed',
+    {
+      mode: 'subscription',
+      customer: 'cus_1',
+      subscription: 'sub_1',
+      client_reference_id: 'user-1',
+      metadata: { userId: 'user-1', priceId: 'price_month' },
+    },
+    500,
+  );
+  assert.equal(await handleStripeWebhookEvent(store, lateCheckout, fullConfig()), 'processed');
+  latest = await store.getLatestSubscription('user-1');
+  assert.equal(latest?.status, 'active');
+  assert.equal(latest?.lastEventId, 'evt_sub_created');
 
   const updatedCancel = event(
     'evt_sub_updated',
     'customer.subscription.updated',
     stripeSubscriptionObject({ cancel_at_period_end: true }),
+    600,
   );
-  assert.equal(await handleStripeWebhookEvent(store, updatedCancel), 'processed');
+  assert.equal(await handleStripeWebhookEvent(store, updatedCancel, fullConfig()), 'processed');
   latest = await store.getLatestSubscription('user-1');
   assert.equal(latest?.cancelAtPeriodEnd, true);
   assert.equal(computeEntitlement(latest, NOW).plan, 'pro');
-  assert.equal(await handleStripeWebhookEvent(store, updatedCancel), 'duplicate');
+  assert.equal(await handleStripeWebhookEvent(store, updatedCancel, fullConfig()), 'duplicate');
 
-  const deleted = event('evt_sub_deleted', 'customer.subscription.deleted', stripeSubscriptionObject({ status: 'canceled' }));
-  assert.equal(await handleStripeWebhookEvent(store, deleted), 'processed');
+  const deleted = event(
+    'evt_sub_deleted',
+    'customer.subscription.deleted',
+    stripeSubscriptionObject({ status: 'canceled' }),
+    700,
+  );
+  assert.equal(await handleStripeWebhookEvent(store, deleted, fullConfig()), 'processed');
   latest = await store.getLatestSubscription('user-1');
   assert.equal(latest?.status, 'canceled');
   assert.equal(latest?.cancelAtPeriodEnd, false);
   assert.equal(computeEntitlement(latest, NOW).plan, 'free');
 });
 
-test('Webhook：事件乱序、缺 metadata 时按已有订阅保留 userId，未知订阅忽略', async () => {
+test('Webhook：乱序旧事件被水位忽略，取消后不会被旧事件恢复 Pro，同秒按 event id 打破平局', async () => {
+  const store = new MemoryBillingStore();
+  await store.saveCustomerId('user-1', 'cus_1');
+
+  const active = event('evt_active', 'customer.subscription.created', stripeSubscriptionObject(), 100);
+  assert.equal(await handleStripeWebhookEvent(store, active, fullConfig()), 'processed');
+  assert.equal(computeEntitlement(await store.getLatestSubscription('user-1'), NOW).plan, 'pro');
+
+  const canceled = event(
+    'evt_cancel',
+    'customer.subscription.deleted',
+    stripeSubscriptionObject({ status: 'canceled' }),
+    300,
+  );
+  assert.equal(await handleStripeWebhookEvent(store, canceled, fullConfig()), 'processed');
+  let latest = await store.getLatestSubscription('user-1');
+  assert.equal(latest?.status, 'canceled');
+  assert.equal(computeEntitlement(latest, NOW).plan, 'free');
+
+  // 迟到的旧 updated 事件（created 200 < 300）不能把已取消订阅恢复为 Pro
+  const staleActive = event(
+    'evt_stale_active',
+    'customer.subscription.updated',
+    stripeSubscriptionObject({ status: 'active' }),
+    200,
+  );
+  assert.equal(await handleStripeWebhookEvent(store, staleActive, fullConfig()), 'processed');
+  latest = await store.getLatestSubscription('user-1');
+  assert.equal(latest?.status, 'canceled');
+  assert.equal(latest?.lastEventId, 'evt_cancel');
+  assert.equal(latest?.lastEventCreated?.getTime(), 300 * 1000);
+  assert.equal(computeEntitlement(latest, NOW).plan, 'free');
+
+  // 同秒事件：event id 更大者更新可应用，更小者视为旧事件忽略
+  const sameSecondNew = event(
+    'evt_z',
+    'customer.subscription.updated',
+    stripeSubscriptionObject({ status: 'active' }),
+    300,
+  );
+  assert.equal(await handleStripeWebhookEvent(store, sameSecondNew, fullConfig()), 'processed');
+  latest = await store.getLatestSubscription('user-1');
+  assert.equal(latest?.status, 'active');
+  assert.equal(latest?.lastEventId, 'evt_z');
+
+  const sameSecondOld = event(
+    'evt_a',
+    'customer.subscription.deleted',
+    stripeSubscriptionObject({ status: 'canceled' }),
+    300,
+  );
+  assert.equal(await handleStripeWebhookEvent(store, sameSecondOld, fullConfig()), 'processed');
+  latest = await store.getLatestSubscription('user-1');
+  assert.equal(latest?.status, 'active');
+  assert.equal(latest?.lastEventId, 'evt_z');
+});
+
+test('Webhook：只接受本地已登记 Customer 归属一致且白名单 Price 的订阅事件，不新建绑定或赋权', async () => {
   const store = new MemoryBillingStore();
 
-  // subscription.updated 先到，带 metadata.userId：直接建立 pro 订阅
-  const updated = event(
-    'evt_1',
-    'customer.subscription.updated',
-    stripeSubscriptionObject({ status: 'active', current_period_end: Math.floor(PAST.getTime() / 1000) }),
-  );
-  await handleStripeWebhookEvent(store, updated);
-  assert.equal(computeEntitlement(await store.getLatestSubscription('user-1'), NOW).plan, 'free', '周期已过期回落 free');
-  assert.equal((await store.getLatestSubscription('user-1'))?.status, 'active');
-
-  // 随后的 checkout.session.completed 不能把 active 降级为 incomplete
+  // Customer 不在本地 billing_customers：忽略，不新建绑定
   await handleStripeWebhookEvent(
     store,
-    event('evt_2', 'checkout.session.completed', {
-      mode: 'subscription',
-      customer: 'cus_1',
-      subscription: 'sub_1',
-      client_reference_id: 'user-1',
-    }),
+    event('evt_unknown_customer', 'customer.subscription.created', stripeSubscriptionObject({ customer: 'cus_other' }), 10),
+    fullConfig(),
   );
-  assert.equal((await store.getLatestSubscription('user-1'))?.status, 'active');
+  assert.equal(store.subscriptions.size, 0);
+  assert.equal(store.customers.size, 0);
 
-  // 缺少 metadata 的更新沿用已有 userId 和价格
+  await store.saveCustomerId('user-1', 'cus_1');
+
+  // metadata 声明的用户与本地归属不一致
   await handleStripeWebhookEvent(
     store,
     event(
-      'evt_3',
-      'customer.subscription.updated',
-      stripeSubscriptionObject({
-        status: 'trialing',
-        current_period_end: Math.floor(FUTURE.getTime() / 1000),
-        metadata: {},
-        items: { data: [] },
-      }),
+      'evt_wrong_user',
+      'customer.subscription.created',
+      stripeSubscriptionObject({ metadata: { userId: 'user-2', priceId: 'price_month' } }),
+      20,
     ),
+    fullConfig(),
+  );
+  assert.equal(store.subscriptions.size, 0);
+
+  // 非白名单 Price ID
+  await handleStripeWebhookEvent(
+    store,
+    event(
+      'evt_bad_price',
+      'customer.subscription.created',
+      stripeSubscriptionObject({
+        metadata: { userId: 'user-1', priceId: 'price_other' },
+        items: { data: [{ price: { id: 'price_other', recurring: { interval: 'month' } } }] },
+      }),
+      30,
+    ),
+    fullConfig(),
+  );
+  assert.equal(store.subscriptions.size, 0);
+
+  // 缺少 Price 的订阅事件也不能沿用旧价格授予权益
+  await handleStripeWebhookEvent(
+    store,
+    event('evt_no_price', 'customer.subscription.created', stripeSubscriptionObject({ items: { data: [] } }), 40),
+    fullConfig(),
+  );
+  assert.equal(store.subscriptions.size, 0);
+
+  // checkout.session.completed 归属不一致或非白名单价格：不建占位、不新建绑定
+  await handleStripeWebhookEvent(
+    store,
+    event(
+      'evt_checkout_bad_user',
+      'checkout.session.completed',
+      {
+        mode: 'subscription',
+        customer: 'cus_1',
+        subscription: 'sub_1',
+        client_reference_id: 'user-2',
+        metadata: { userId: 'user-2', priceId: 'price_month' },
+      },
+      50,
+    ),
+    fullConfig(),
+  );
+  await handleStripeWebhookEvent(
+    store,
+    event(
+      'evt_checkout_bad_price',
+      'checkout.session.completed',
+      {
+        mode: 'subscription',
+        customer: 'cus_1',
+        subscription: 'sub_1',
+        client_reference_id: 'user-1',
+        metadata: { userId: 'user-1', priceId: 'price_other' },
+      },
+      60,
+    ),
+    fullConfig(),
+  );
+  assert.equal(store.subscriptions.size, 0);
+  assert.equal(store.customers.size, 1);
+
+  // 归属一致且白名单价格：只建 incomplete 占位；client_reference_id 可替代 metadata.userId
+  await handleStripeWebhookEvent(
+    store,
+    event(
+      'evt_checkout_ok',
+      'checkout.session.completed',
+      {
+        mode: 'subscription',
+        customer: 'cus_1',
+        subscription: 'sub_1',
+        client_reference_id: 'user-1',
+        metadata: { priceId: 'price_month' },
+      },
+      70,
+    ),
+    fullConfig(),
+  );
+  assert.equal((await store.getLatestSubscription('user-1'))?.status, 'incomplete');
+  assert.equal(computeEntitlement(await store.getLatestSubscription('user-1'), NOW).plan, 'free');
+  assert.equal(store.customers.size, 1);
+
+  // 订阅事件缺少 metadata.userId 时沿用已有本地归属，但仍要求 Customer 归属与白名单价格
+  await handleStripeWebhookEvent(
+    store,
+    event('evt_sub_ok', 'customer.subscription.updated', stripeSubscriptionObject({ metadata: {} }), 80),
+    fullConfig(),
   );
   const latest = await store.getLatestSubscription('user-1');
+  assert.equal(latest?.status, 'active');
   assert.equal(latest?.userId, 'user-1');
-  assert.equal(latest?.status, 'trialing');
   assert.equal(latest?.priceId, 'price_month');
   assert.equal(computeEntitlement(latest, NOW).plan, 'pro');
-
-  // 未知订阅且无 metadata：忽略且不报错
-  await handleStripeWebhookEvent(
-    store,
-    event('evt_4', 'customer.subscription.updated', stripeSubscriptionObject({ id: 'sub_unknown', metadata: {} })),
-  );
-  assert.equal(store.subscriptions.has('sub_unknown'), false);
 });
 
-test('Webhook：invoice.payment_failed 标记 past_due；非订阅事件与失败回滚', async () => {
+test('Webhook：invoice.payment_failed 按当前状态、归属与发票期间判断是否适用', async () => {
   const store = new MemoryBillingStore();
-  await handleStripeWebhookEvent(store, event('evt_1', 'customer.subscription.created', stripeSubscriptionObject()));
+  await store.saveCustomerId('user-1', 'cus_1');
   await handleStripeWebhookEvent(
     store,
-    event('evt_2', 'invoice.payment_failed', { subscription: 'sub_1', customer: 'cus_1' }),
+    event('evt_create', 'customer.subscription.created', stripeSubscriptionObject(), 100),
+    fullConfig(),
+  );
+
+  // 旧水位失败事件（期间匹配）被忽略
+  await handleStripeWebhookEvent(
+    store,
+    event(
+      'evt_old_fail',
+      'invoice.payment_failed',
+      { subscription: 'sub_1', customer: 'cus_1', period_end: Math.floor(FUTURE.getTime() / 1000) },
+      50,
+    ),
+    fullConfig(),
+  );
+  assert.equal((await store.getLatestSubscription('user-1'))?.status, 'active');
+
+  // 新事件但发票期间早于当前订阅周期：不适用
+  await handleStripeWebhookEvent(
+    store,
+    event(
+      'evt_prev_fail',
+      'invoice.payment_failed',
+      { subscription: 'sub_1', customer: 'cus_1', period_end: Math.floor(PAST.getTime() / 1000) },
+      150,
+    ),
+    fullConfig(),
+  );
+  assert.equal((await store.getLatestSubscription('user-1'))?.status, 'active');
+
+  // Customer 归属与本地订阅不一致：忽略
+  await handleStripeWebhookEvent(
+    store,
+    event(
+      'evt_wrong_customer_fail',
+      'invoice.payment_failed',
+      { subscription: 'sub_1', customer: 'cus_other', period_end: Math.floor(FUTURE.getTime() / 1000) },
+      160,
+    ),
+    fullConfig(),
+  );
+  assert.equal((await store.getLatestSubscription('user-1'))?.status, 'active');
+
+  // 当前期间的失败事件：标记 past_due 并回落 Free
+  await handleStripeWebhookEvent(
+    store,
+    event(
+      'evt_fail',
+      'invoice.payment_failed',
+      { subscription: 'sub_1', customer: 'cus_1', period_end: Math.floor(FUTURE.getTime() / 1000) },
+      200,
+    ),
+    fullConfig(),
   );
   assert.equal((await store.getLatestSubscription('user-1'))?.status, 'past_due');
   assert.equal(computeEntitlement(await store.getLatestSubscription('user-1'), NOW).plan, 'free');
 
-  // 不存在的订阅：invoice 失败事件不创建记录
-  await handleStripeWebhookEvent(store, event('evt_3', 'invoice.payment_failed', { subscription: 'sub_missing' }));
+  // 恢复 active 后，迟到的失败事件（旧水位 + 旧期间）不撤销已恢复权益
+  await handleStripeWebhookEvent(
+    store,
+    event('evt_recover', 'customer.subscription.updated', stripeSubscriptionObject({ status: 'active' }), 300),
+    fullConfig(),
+  );
+  assert.equal(computeEntitlement(await store.getLatestSubscription('user-1'), NOW).plan, 'pro');
+  await handleStripeWebhookEvent(
+    store,
+    event(
+      'evt_late_fail',
+      'invoice.payment_failed',
+      { subscription: 'sub_1', customer: 'cus_1', period_end: Math.floor(PAST.getTime() / 1000) },
+      250,
+    ),
+    fullConfig(),
+  );
+  assert.equal((await store.getLatestSubscription('user-1'))?.status, 'active');
+
+  // 水位更新但发票期间仍早于当前周期：也不适用
+  await handleStripeWebhookEvent(
+    store,
+    event(
+      'evt_old_period_fail',
+      'invoice.payment_failed',
+      { subscription: 'sub_1', customer: 'cus_1', period_end: Math.floor(PAST.getTime() / 1000) },
+      350,
+    ),
+    fullConfig(),
+  );
+  assert.equal((await store.getLatestSubscription('user-1'))?.status, 'active');
+
+  // 支持从 lines.data[].period.end 读取发票期间
+  await handleStripeWebhookEvent(
+    store,
+    event(
+      'evt_fail_lines',
+      'invoice.payment_failed',
+      {
+        subscription: 'sub_1',
+        customer: 'cus_1',
+        lines: { data: [{ period: { end: Math.floor(FUTURE.getTime() / 1000) } }] },
+      },
+      400,
+    ),
+    fullConfig(),
+  );
+  assert.equal((await store.getLatestSubscription('user-1'))?.status, 'past_due');
+
+  // 已取消订阅不被失败事件覆盖回 past_due
+  await handleStripeWebhookEvent(
+    store,
+    event('evt_deleted', 'customer.subscription.deleted', stripeSubscriptionObject({ status: 'canceled' }), 500),
+    fullConfig(),
+  );
+  await handleStripeWebhookEvent(
+    store,
+    event(
+      'evt_fail_after_cancel',
+      'invoice.payment_failed',
+      { subscription: 'sub_1', customer: 'cus_1', period_end: Math.floor(FUTURE.getTime() / 1000) },
+      600,
+    ),
+    fullConfig(),
+  );
+  assert.equal((await store.getLatestSubscription('user-1'))?.status, 'canceled');
+
+  // 不存在的订阅不会因 invoice 失败事件创建记录
+  await handleStripeWebhookEvent(
+    store,
+    event(
+      'evt_missing_sub',
+      'invoice.payment_failed',
+      { subscription: 'sub_missing', customer: 'cus_1', period_end: Math.floor(FUTURE.getTime() / 1000) },
+      700,
+    ),
+    fullConfig(),
+  );
   assert.equal(store.subscriptions.has('sub_missing'), false);
+});
 
-  // 未处理的事件类型也只记一次幂等
+test('Webhook：并发事件按订阅串行应用，旧事件不会覆盖较新状态', async () => {
+  const seed = async () => {
+    const store = new MemoryBillingStore();
+    await store.saveCustomerId('user-1', 'cus_1');
+    await handleStripeWebhookEvent(
+      store,
+      event('evt_seed', 'customer.subscription.created', stripeSubscriptionObject(), 100),
+      fullConfig(),
+    );
+    return store;
+  };
+
+  const newer = event('evt_new', 'customer.subscription.updated', stripeSubscriptionObject({ cancel_at_period_end: true }), 200);
+  const older = event('evt_old', 'customer.subscription.deleted', stripeSubscriptionObject({ status: 'canceled' }), 150);
+
+  // 先投递较新事件、再并发投递较旧事件
+  const store = await seed();
+  const results = await Promise.all([
+    handleStripeWebhookEvent(store, newer, fullConfig()),
+    handleStripeWebhookEvent(store, older, fullConfig()),
+  ]);
+  assert.deepEqual(results, ['processed', 'processed']);
+  let latest = await store.getLatestSubscription('user-1');
+  assert.equal(latest?.status, 'active');
+  assert.equal(latest?.cancelAtPeriodEnd, true);
+  assert.equal(latest?.lastEventId, 'evt_new');
+  assert.equal(latest?.lastEventCreated?.getTime(), 200 * 1000);
+  assert.equal(store.events.has('evt_old'), true);
+  assert.equal(computeEntitlement(latest, NOW).plan, 'pro');
+
+  // 反向顺序并发也得到相同最终状态
+  const storeReverse = await seed();
+  await Promise.all([
+    handleStripeWebhookEvent(storeReverse, older, fullConfig()),
+    handleStripeWebhookEvent(storeReverse, newer, fullConfig()),
+  ]);
+  latest = await storeReverse.getLatestSubscription('user-1');
+  assert.equal(latest?.status, 'active');
+  assert.equal(latest?.cancelAtPeriodEnd, true);
+  assert.equal(latest?.lastEventId, 'evt_new');
+});
+
+test('Webhook：非订阅事件只记幂等，处理抛错时幂等键回滚可重试', async () => {
+  const store = new MemoryBillingStore();
   const other = event('evt_other', 'customer.created', { id: 'cus_1' });
-  assert.equal(await handleStripeWebhookEvent(store, other), 'processed');
-  assert.equal(await handleStripeWebhookEvent(store, other), 'duplicate');
+  assert.equal(await handleStripeWebhookEvent(store, other, fullConfig()), 'processed');
+  assert.equal(await handleStripeWebhookEvent(store, other, fullConfig()), 'duplicate');
 
-  // apply 抛错时幂等键回滚，重试仍可成功
   let attempts = 0;
   await assert.rejects(
     store.processWebhookEvent('evt_retry', 'customer.subscription.updated', async () => {
@@ -572,6 +1031,18 @@ test('Checkout 服务：未配置 503、参数错误 400、复用/新建 Custome
   assert.deepEqual(unconfigured, { ok: false, status: 503, error: 'billing_not_configured' });
   assert.equal(createdCustomers.length, 0);
 
+  // 缺少 STRIPE_WEBHOOK_SECRET 也视为未配置可收单，避免可付款但无法履约
+  const missingWebhook = await createBillingCheckout({
+    user: { id: 'user-1', locale: 'th' },
+    source: 'web',
+    rawBody: { interval: 'month' },
+    config: fullConfig({ webhookSecret: null }),
+    store,
+    client,
+  });
+  assert.deepEqual(missingWebhook, { ok: false, status: 503, error: 'billing_not_configured' });
+  assert.equal(createdCustomers.length, 0);
+
   const badInterval = await createBillingCheckout({
     user: { id: 'user-1', locale: 'th' },
     source: 'web',
@@ -628,18 +1099,74 @@ test('Checkout 服务：未配置 503、参数错误 400、复用/新建 Custome
   assert.equal(createdSessions.length, 2);
   assert.equal((createdSessions[1] as { successUrl: string }).successUrl, 'https://lucky.example/th/subscription?checkout=success');
 
+  // 已有生效 Pro 订阅时拒绝新建 Checkout（409），避免重复扣费
+  const activeStore = new MemoryBillingStore();
+  activeStore.subscriptions.set(
+    'sub_old_active',
+    subscription({
+      id: 'row-active',
+      stripeSubscriptionId: 'sub_old_active',
+      updatedAt: new Date('2026-05-01T00:00:00.000Z'),
+    }),
+  );
+  // 更新时间更晚的无效记录不能掩盖仍有效的订阅
+  activeStore.subscriptions.set(
+    'sub_new_canceled',
+    subscription({
+      id: 'row-canceled',
+      stripeSubscriptionId: 'sub_new_canceled',
+      status: 'canceled',
+      updatedAt: new Date('2026-05-30T00:00:00.000Z'),
+    }),
+  );
+  const sessionsBeforeReject = createdSessions.length;
+  const alreadySubscribed = await createBillingCheckout({
+    user: { id: 'user-1', locale: 'th' },
+    source: 'web',
+    rawBody: { interval: 'month' },
+    config: fullConfig(),
+    store: activeStore,
+    client,
+    now: NOW,
+  });
+  assert.deepEqual(alreadySubscribed, { ok: false, status: 409, error: 'already_subscribed' });
+  assert.equal(createdSessions.length, sessionsBeforeReject);
+  assert.equal(activeStore.customers.size, 0);
+
+  // 仅有已过期/无效订阅时仍可重新订阅
+  const expiredStore = new MemoryBillingStore();
+  expiredStore.subscriptions.set(
+    'sub_expired',
+    subscription({ stripeSubscriptionId: 'sub_expired', currentPeriodEnd: PAST }),
+  );
+  const resubscribe = await createBillingCheckout({
+    user: { id: 'user-1', locale: 'th' },
+    source: 'web',
+    rawBody: { interval: 'month' },
+    config: fullConfig(),
+    store: expiredStore,
+    client,
+    now: NOW,
+  });
+  assert.equal(resubscribe.ok, true);
+
   const failing = await createBillingCheckout({
     user: { id: 'user-1', locale: 'th' },
     source: 'web',
     rawBody: { interval: 'month' },
     config: fullConfig({ secretKey: 'sk_test_other' }),
-    store: { getCustomerIdForUser: async () => 'cus_existing', saveCustomerId: async () => {} },
+    store: {
+      getLatestSubscription: async () => null,
+      getCustomerIdForUser: async () => 'cus_existing',
+      saveCustomerId: async () => {},
+    },
     client: {
       createCustomer: async () => ({ id: 'never' }),
       createCheckoutSession: async () => {
         throw new StripeApiError(402, 'card_declined');
       },
     },
+    now: NOW,
   });
   assert.deepEqual(failing, { ok: false, status: 502, error: 'checkout_failed' });
 });
@@ -660,6 +1187,18 @@ test('Portal 服务：未配置 503、无客户 400、复用 Customer 并返回 
       source: 'web',
       rawBody: {},
       config: fullConfig({ secretKey: null }),
+      store,
+      client,
+    }),
+    { ok: false, status: 503, error: 'billing_not_configured' },
+  );
+
+  assert.deepEqual(
+    await createBillingPortal({
+      user: { id: 'user-1' },
+      source: 'web',
+      rawBody: {},
+      config: fullConfig({ webhookSecret: null }),
       store,
       client,
     }),

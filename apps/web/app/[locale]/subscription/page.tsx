@@ -3,9 +3,10 @@ import { headers } from 'next/headers';
 import { getMessages } from '@lucky/content';
 import { buildBillingStatus, readBillingConfig, type SubscriptionRecord } from '@lucky/api/billing';
 import { SubscriptionActions } from '@/components/SubscriptionActions';
+import { SubscriptionLoadError } from '@/components/SubscriptionLoadError';
 import { auth } from '@/lib/auth';
 import { billingStore } from '@/lib/billing-db';
-import { formatBillingDate, subscriptionStatusLabel } from '@/lib/billing-ui';
+import { formatBillingDate, subscriptionStatusLabel, subscriptionViewState } from '@/lib/billing-ui';
 import { alternatesFor, resolveLocale } from '@/lib/site';
 
 type Props = {
@@ -28,13 +29,16 @@ export default async function SubscriptionPage({ params, searchParams }: Props) 
   const session = await auth.api.getSession({ headers: await headers() }).catch(() => null);
 
   let subscription: SubscriptionRecord | null = null;
+  let loadFailed = false;
   if (session) {
     try {
       subscription = await billingStore.getLatestSubscription(session.user.id);
     } catch {
-      // 数据库暂时不可用时按免费版展示，不阻断页面
+      // 读取失败不能当成免费版展示，页面显示错误与重试
+      loadFailed = true;
     }
   }
+  const viewState = subscriptionViewState(Boolean(session), loadFailed);
   const config = readBillingConfig(process.env);
   const status = buildBillingStatus(config, subscription);
   const { checkout, portal, source } = await searchParams;
@@ -64,7 +68,11 @@ export default async function SubscriptionPage({ params, searchParams }: Props) 
 
       <section className="subscription-status">
         <h2>{t.currentPlan}</h2>
-        {session ? (
+        {viewState === 'error' ? (
+          <SubscriptionLoadError message={t.loadFailed} retryLabel={t.retry} loadingLabel={t.loading} />
+        ) : viewState === 'logged-out' ? (
+          <p className="hint">{t.loginRequired}</p>
+        ) : (
           <>
             <p className="plan-name">
               <span className={`badge${status.plan === 'pro' ? ' pro' : ''}`}>
@@ -81,8 +89,6 @@ export default async function SubscriptionPage({ params, searchParams }: Props) 
             )}
             {status.plan === 'pro' && status.cancelAtPeriodEnd && <p className="hint">{t.cancelAtPeriodEnd}</p>}
           </>
-        ) : (
-          <p className="hint">{t.loginRequired}</p>
         )}
       </section>
 
@@ -95,14 +101,17 @@ export default async function SubscriptionPage({ params, searchParams }: Props) 
       <p className="hint">{t.freePlanDesc}</p>
       <p className="hint">{t.proPlanDesc}</p>
 
-      <SubscriptionActions
-        locale={locale}
-        t={t}
-        signedIn={Boolean(session)}
-        configured={status.configured}
-        availableIntervals={status.availableIntervals}
-        canManage={Boolean(subscription)}
-      />
+      {viewState !== 'error' && (
+        <SubscriptionActions
+          locale={locale}
+          t={t}
+          signedIn={Boolean(session)}
+          configured={status.configured}
+          availableIntervals={status.availableIntervals}
+          canManage={Boolean(subscription)}
+          alreadySubscribed={status.plan === 'pro'}
+        />
+      )}
     </article>
   );
 }

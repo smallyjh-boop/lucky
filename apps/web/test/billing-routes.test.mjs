@@ -14,8 +14,8 @@ const state = (globalThis.__billingRouteTestState = {
 const apiAuthSource = `
 const state = globalThis.__billingRouteTestState;
 export const NO_STORE_HEADERS = { 'Cache-Control': 'no-store' };
-export const errorResponse = (status, error) =>
-  Response.json({ error }, { status, headers: NO_STORE_HEADERS });
+export const errorResponse = (status, error, extraHeaders = {}) =>
+  Response.json({ error }, { status, headers: { ...NO_STORE_HEADERS, ...extraHeaders } });
 export const unauthorizedResponse = () => errorResponse(401, 'unauthorized');
 export const forbiddenOriginResponse = () => errorResponse(403, 'forbidden_origin');
 export const serverErrorResponse = () => errorResponse(500, 'server_error');
@@ -34,10 +34,11 @@ export const readJsonBody = async (request) => {
 const billingDbSource = `
 const state = globalThis.__billingRouteTestState;
 const webhookStore = {
+  async lockSubscription() {},
   async findSubscriptionByStripeId() { return null; },
+  async findCustomerOwner() { return null; },
   async upsertSubscription() {},
   async updateSubscriptionStatusByStripeId() { return false; },
-  async saveCustomerId() {},
 };
 export const billingStore = {
   async getLatestSubscription() { return state.subscription; },
@@ -55,11 +56,13 @@ export const billingStore = {
 const stubUrl = (source) => `data:text/javascript,${encodeURIComponent(source)}`;
 const API_AUTH_URL = stubUrl(apiAuthSource);
 const BILLING_DB_URL = stubUrl(billingDbSource);
+const RATE_LIMIT_URL = new URL('../lib/rate-limit.ts', import.meta.url).href;
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier === '@/lib/api-auth') return { url: API_AUTH_URL, shortCircuit: true };
     if (specifier === '@/lib/billing-db') return { url: BILLING_DB_URL, shortCircuit: true };
+    if (specifier === '@/lib/rate-limit') return { url: RATE_LIMIT_URL, shortCircuit: true };
     return nextResolve(specifier, context);
   },
 });
@@ -68,6 +71,7 @@ const statusRoute = await import('../app/api/billing/status/route.ts');
 const checkoutRoute = await import('../app/api/billing/checkout/route.ts');
 const portalRoute = await import('../app/api/billing/portal/route.ts');
 const webhookRoute = await import('../app/api/billing/webhook/route.ts');
+const { billingCheckoutRateLimiter, billingPortalRateLimiter } = await import('../lib/rate-limit.ts');
 
 const webSession = {
   kind: 'web',
@@ -89,6 +93,8 @@ beforeEach(() => {
   state.sameOrigin = true;
   state.subscription = null;
   state.processed = new Set();
+  billingCheckoutRateLimiter.reset();
+  billingPortalRateLimiter.reset();
   for (const key of Object.keys(process.env)) {
     if (key.startsWith('STRIPE_')) delete process.env[key];
   }
@@ -108,8 +114,25 @@ test('status: 未登录 401；登录后未配置 Stripe 返回 configured=false 
   assert.equal(res.headers.get('cache-control'), 'no-store');
   const body = await res.json();
   assert.equal(body.configured, false);
+  assert.equal(body.configurationError, 'missing_secret_key');
   assert.equal(body.plan, 'free');
   assert.deepEqual(body.availableIntervals, []);
+
+  // 缺少 STRIPE_WEBHOOK_SECRET 时 status 明确 configured=false 并返回原因
+  process.env.STRIPE_SECRET_KEY = 'sk_test_route';
+  process.env.STRIPE_PRICE_PRO_MONTHLY = 'price_month';
+  const missingWebhook = await statusRoute.GET(request('/api/billing/status'));
+  assert.equal(missingWebhook.status, 200);
+  const missingWebhookBody = await missingWebhook.json();
+  assert.equal(missingWebhookBody.configured, false);
+  assert.equal(missingWebhookBody.configurationError, 'missing_webhook_secret');
+  assert.deepEqual(missingWebhookBody.availableIntervals, ['month']);
+
+  process.env.STRIPE_WEBHOOK_SECRET = 'whsec_route_test';
+  const ready = await statusRoute.GET(request('/api/billing/status'));
+  const readyBody = await ready.json();
+  assert.equal(readyBody.configured, true);
+  assert.equal(readyBody.configurationError, null);
 });
 
 test('checkout: 未登录 401；Web 跨源 403；App Bearer 跳过同源校验', async () => {
@@ -145,9 +168,17 @@ test('checkout: 未登录 401；Web 跨源 403；App Bearer 跳过同源校验',
   assert.equal(unconfigured.status, 503);
   assert.equal((await unconfigured.json()).error, 'billing_not_configured');
 
-  // 已配置 Stripe 时：参数校验失败返回 400，不会发起网络请求
+  // 缺少 STRIPE_WEBHOOK_SECRET 时即使有 Secret key 与 Price 也拒绝下单（503），避免可付款但无法履约
   process.env.STRIPE_SECRET_KEY = 'sk_test_route';
   process.env.STRIPE_PRICE_PRO_MONTHLY = 'price_month';
+  const missingWebhook = await checkoutRoute.POST(
+    request('/api/billing/checkout', { method: 'POST', headers, body }),
+  );
+  assert.equal(missingWebhook.status, 503);
+  assert.equal((await missingWebhook.json()).error, 'billing_not_configured');
+
+  // 已配置完整 Stripe 时：参数校验失败返回 400，不会发起网络请求
+  process.env.STRIPE_WEBHOOK_SECRET = 'whsec_route_test';
   const invalid = await checkoutRoute.POST(
     request('/api/billing/checkout', {
       method: 'POST',
@@ -159,6 +190,7 @@ test('checkout: 未登录 401；Web 跨源 403；App Bearer 跳过同源校验',
   assert.equal((await invalid.json()).error, 'invalid_interval');
   delete process.env.STRIPE_SECRET_KEY;
   delete process.env.STRIPE_PRICE_PRO_MONTHLY;
+  delete process.env.STRIPE_WEBHOOK_SECRET;
 
   // App Bearer 会话不受跨源校验影响，直接走到未配置降级
   state.session = mobileSession;
@@ -212,7 +244,12 @@ test('portal: 未登录 401；Web 跨源 403；未配置 503；非法 JSON 400',
 });
 
 test('webhook: 未配置 503；签名缺失/错误 400；合法签名 200 且重复事件幂等', async () => {
-  const payload = JSON.stringify({ id: 'evt_route_1', type: 'ping', data: { object: {} } });
+  const payload = JSON.stringify({
+    id: 'evt_route_1',
+    type: 'ping',
+    created: Math.floor(Date.now() / 1000),
+    data: { object: {} },
+  });
 
   const unconfigured = await webhookRoute.POST(
     request('/api/billing/webhook', { method: 'POST', body: payload }),
@@ -262,4 +299,31 @@ test('webhook: 未配置 503；签名缺失/错误 400；合法签名 200 且重
   );
   assert.equal(invalidEvent.status, 400);
   assert.equal((await invalidEvent.json()).error, 'invalid_event');
+});
+
+test('checkout: 按用户限流，超限返回 429 与 Retry-After', async () => {
+  state.session = webSession;
+  const headers = { 'content-type': 'application/json' };
+  const body = JSON.stringify({ interval: 'month' });
+  for (let i = 0; i < 10; i += 1) {
+    const res = await checkoutRoute.POST(request('/api/billing/checkout', { method: 'POST', headers, body }));
+    assert.equal(res.status, 503);
+  }
+  const blocked = await checkoutRoute.POST(request('/api/billing/checkout', { method: 'POST', headers, body }));
+  assert.equal(blocked.status, 429);
+  assert.equal(blocked.headers.get('cache-control'), 'no-store');
+  assert.ok(Number(blocked.headers.get('retry-after')) > 0);
+  assert.equal((await blocked.json()).error, 'rate_limited');
+});
+
+test('portal: 按用户限流，超限返回 429 与 Retry-After', async () => {
+  state.session = mobileSession;
+  for (let i = 0; i < 20; i += 1) {
+    const res = await portalRoute.POST(request('/api/billing/portal', { method: 'POST', body: '{}' }));
+    assert.equal(res.status, 503);
+  }
+  const blocked = await portalRoute.POST(request('/api/billing/portal', { method: 'POST', body: '{}' }));
+  assert.equal(blocked.status, 429);
+  assert.ok(Number(blocked.headers.get('retry-after')) > 0);
+  assert.equal((await blocked.json()).error, 'rate_limited');
 });

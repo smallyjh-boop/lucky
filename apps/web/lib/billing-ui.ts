@@ -2,6 +2,15 @@ import type { Messages } from '@lucky/content';
 
 export type SubscriptionMessages = Messages['subscription'];
 
+export type SubscriptionViewState = 'logged-out' | 'error' | 'ready';
+
+/** 区分未登录 / 读取失败 / 可展示状态，避免读取失败被误显示为免费版 */
+export function subscriptionViewState(signedIn: boolean, loadFailed: boolean): SubscriptionViewState {
+  if (!signedIn) return 'logged-out';
+  if (loadFailed) return 'error';
+  return 'ready';
+}
+
 /** 把订阅状态映射为四语显示文案；未知状态回退到通用状态文案 */
 export function subscriptionStatusLabel(status: string, t: SubscriptionMessages): string {
   switch (status) {

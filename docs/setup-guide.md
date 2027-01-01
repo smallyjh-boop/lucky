@@ -94,7 +94,7 @@ vi .env
 | `POSTGRES_PASSWORD` | 执行 `openssl rand -hex 24` 生成 |
 | `NEXT_PUBLIC_SITE_URL` | `http://192.168.1.100:3000`，与 `LAN_URL` 相同 |
 | `BETTER_AUTH_SECRET` | 执行 `openssl rand -base64 32` 生成 |
-| `STRIPE_*`（可选） | 订阅支付密钥与价格 ID；内网版可留空，订阅页会提示暂不可用。配置步骤见 [billing-setup.md](billing-setup.md) |
+| `STRIPE_*`（可选） | 订阅支付完整配置：`STRIPE_SECRET_KEY`、`STRIPE_WEBHOOK_SECRET`（Webhook 签名密钥）与价格 ID `STRIPE_PRICE_PRO_MONTHLY` / `STRIPE_PRICE_PRO_YEARLY`；内网版可留空，订阅页会提示暂不可用。配置步骤见 [billing-setup.md](billing-setup.md) |
 | 其他 | 保持默认 |
 
 内网版**不用填** Google、LINE 密钥。
@@ -318,7 +318,7 @@ App 内的 LINE/Google 登录沿用网站的同一套账号授权；订阅支付
 | 只有自己能用 LINE 登录 | 渠道还是 Developing：在 Roles 加测试人员，或切换为 Published |
 | Google 显示无法登录 | 账号没加到“受众 → 测试用户”，或应用还没发布 |
 | 内网版 App 显示 offline | 手机没连同一个 Wi-Fi；iPhone 没允许“本地网络”；EAS `preview` 环境的 `EXPO_PUBLIC_API_URL`（或本地 `.env`）没填当前 NAS 的 IP |
-| 订阅页显示支付暂不可用，或 `/api/billing/status` 返回 `configured=false` | 未配置 Stripe 密钥/价格 ID；按 [billing-setup.md](billing-setup.md) 配置 `STRIPE_SECRET_KEY`、`STRIPE_PRICE_PRO_MONTHLY`、`STRIPE_PRICE_PRO_YEARLY` 后重启；未配置时不影响登录、排盘与存盘 |
+| 订阅页显示支付暂不可用，或 `/api/billing/status` 返回 `configured=false` | 未配置完整 Stripe 可收单配置：`STRIPE_SECRET_KEY`、`STRIPE_WEBHOOK_SECRET` 与至少一个价格 ID（`STRIPE_PRICE_PRO_MONTHLY` / `STRIPE_PRICE_PRO_YEARLY`）；查看 status 的 `configurationError` 并按 [billing-setup.md](billing-setup.md) 补齐后重启；未配置时不影响登录、排盘与存盘 |
 | Stripe Webhook 返回 400 `invalid_signature` | `STRIPE_WEBHOOK_SECRET` 与 Stripe 后台端点（或本地 `stripe listen` 输出）不一致；重新复制后重启 Web |
 | 构建镜像报错镜像名无效 | 检查 `LUCKY_IMAGE` 是否为 `ghcr.io/<GITHUB_REPO_OWNER>/lucky`（仓库所有者小写），与工作流推送地址一致 |
 

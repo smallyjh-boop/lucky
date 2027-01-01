@@ -15,6 +15,7 @@ export function SubscriptionActions({
   configured,
   availableIntervals,
   canManage,
+  alreadySubscribed,
 }: {
   locale: string;
   t: SubscriptionMessages;
@@ -22,6 +23,7 @@ export function SubscriptionActions({
   configured: boolean;
   availableIntervals: Interval[];
   canManage: boolean;
+  alreadySubscribed: boolean;
 }) {
   const [busy, setBusy] = useState<Busy>(null);
   const [error, setError] = useState<string | null>(null);
@@ -43,6 +45,8 @@ export function SubscriptionActions({
       if (!response.ok || !data || typeof data.url !== 'string') {
         if (data?.error === 'billing_not_configured' || data?.error === 'price_not_configured') {
           setError(t.notConfigured);
+        } else if (data?.error === 'already_subscribed') {
+          setError(t.alreadySubscribed);
         } else {
           setError(action === 'portal' ? t.portalFailed : t.checkoutFailed);
         }
@@ -73,6 +77,8 @@ export function SubscriptionActions({
                 <Link className="button" href={`/${locale}/login`}>
                   {t.login}
                 </Link>
+              ) : alreadySubscribed ? (
+                <p className="hint">{t.alreadySubscribed}</p>
               ) : (
                 <button
                   type="button"

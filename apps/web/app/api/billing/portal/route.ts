@@ -1,5 +1,10 @@
 /** 创建 Stripe Billing Portal Session（管理 / 取消订阅）；登录后调用，返回 { url } */
-import { createBillingPortal, readBillingConfig, StripeBillingClient } from '@lucky/api/billing';
+import {
+  createBillingPortal,
+  isStripeConfigured,
+  readBillingConfig,
+  StripeBillingClient,
+} from '@lucky/api/billing';
 import { AUTH_BODY_LIMIT, readTextBodyLimited } from '@lucky/api/http-security';
 import {
   errorResponse,
@@ -11,6 +16,7 @@ import {
   unauthorizedResponse,
 } from '@/lib/api-auth';
 import { billingStore } from '@/lib/billing-db';
+import { billingPortalRateLimiter } from '@/lib/rate-limit';
 
 export const dynamic = 'force-dynamic';
 
@@ -19,6 +25,11 @@ export async function POST(request: Request) {
     const session = await getRequestSession(request);
     if (!session) return unauthorizedResponse();
     if (session.kind === 'web' && !isRequestSameOrigin(request)) return forbiddenOriginResponse();
+
+    const throttle = billingPortalRateLimiter.check(session.user.id);
+    if (!throttle.allowed) {
+      return errorResponse(429, 'rate_limited', { 'Retry-After': String(throttle.retryAfterSeconds) });
+    }
 
     // 允许空请求体（默认语言取账号设置）或 JSON { locale }
     const raw = await readTextBodyLimited(request, AUTH_BODY_LIMIT);
@@ -35,7 +46,8 @@ export async function POST(request: Request) {
     }
 
     const config = readBillingConfig(process.env);
-    if (!config.secretKey) return errorResponse(503, 'billing_not_configured');
+    const secretKey = config.secretKey;
+    if (!isStripeConfigured(config) || !secretKey) return errorResponse(503, 'billing_not_configured');
 
     const result = await createBillingPortal({
       user: {
@@ -48,7 +60,7 @@ export async function POST(request: Request) {
       rawBody: body,
       config,
       store: billingStore,
-      client: new StripeBillingClient({ secretKey: config.secretKey }),
+      client: new StripeBillingClient({ secretKey }),
     });
     if (!result.ok) return errorResponse(result.status, result.error);
     return Response.json({ url: result.value.url }, { headers: NO_STORE_HEADERS });

@@ -70,8 +70,31 @@ export function getAvailableIntervals(config: Pick<BillingConfig, 'prices'>): Bi
   return BILLING_INTERVALS.filter((interval) => Boolean(config.prices[interval]));
 }
 
+export type BillingConfigurationError = 'missing_secret_key' | 'missing_webhook_secret' | 'missing_price';
+
+export function getBillingConfigurationError(
+  config: Pick<BillingConfig, 'secretKey' | 'webhookSecret' | 'prices'>,
+): BillingConfigurationError | null {
+  if (!config.secretKey) return 'missing_secret_key';
+  if (!config.webhookSecret) return 'missing_webhook_secret';
+  if (getAvailableIntervals(config).length === 0) return 'missing_price';
+  return null;
+}
+
+/** 可收单要求完整配置：API Secret Key、Webhook 签名密钥与至少一个 Price ID */
 export function isStripeConfigured(config: BillingConfig): boolean {
-  return Boolean(config.secretKey && getAvailableIntervals(config).length > 0);
+  return getBillingConfigurationError(config) === null;
+}
+
+export function findIntervalForPrice(
+  config: Pick<BillingConfig, 'prices'>,
+  priceId: string | null | undefined,
+): BillingInterval | null {
+  if (!priceId) return null;
+  for (const interval of BILLING_INTERVALS) {
+    if (config.prices[interval] === priceId) return interval;
+  }
+  return null;
 }
 
 export function isBillingInterval(value: unknown): value is BillingInterval {
@@ -105,6 +128,9 @@ export interface SubscriptionRecord {
   status: SubscriptionStatus;
   currentPeriodEnd: Date | null;
   cancelAtPeriodEnd: boolean;
+  /** 已应用到该订阅的最新 Webhook 事件水位（用于拒绝乱序旧事件） */
+  lastEventCreated: Date | null;
+  lastEventId: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -122,6 +148,12 @@ export interface SubscriptionUpsert {
   cancelAtPeriodEnd: boolean;
 }
 
+/** 单条 Webhook 事件的水位标记：按 event.created 与 event.id 递增比较 */
+export interface SubscriptionEventMarker {
+  eventId: string;
+  eventCreated: Date;
+}
+
 export interface Entitlement {
   plan: BillingPlan;
   status: string;
@@ -133,11 +165,52 @@ export interface Entitlement {
 
 export interface BillingStatusResponse extends Entitlement {
   configured: boolean;
+  configurationError: BillingConfigurationError | null;
   availableIntervals: BillingInterval[];
 }
 
 export function isActiveSubscriptionStatus(status: string): boolean {
   return status === 'active' || status === 'trialing';
+}
+
+function timeValue(value: Date | null | undefined): number {
+  return value instanceof Date ? value.getTime() : -Infinity;
+}
+
+/**
+ * 确定性选择用户的代表订阅：
+ * - 优先选择当前有效的订阅（active / trialing 且未过期），按到期时间倒序；
+ * - 没有有效订阅时，才按最近更新时间展示无效订阅，避免新写入的无效记录掩盖有效订阅；
+ * - 同级再按 createdAt / id 倒序，保证结果稳定。
+ */
+export function choosePrimarySubscription(
+  subscriptions: readonly SubscriptionRecord[],
+  now: Date = new Date(),
+): SubscriptionRecord | null {
+  if (subscriptions.length === 0) return null;
+  const valid = subscriptions.filter(
+    (item) =>
+      isActiveSubscriptionStatus(item.status) &&
+      item.currentPeriodEnd !== null &&
+      item.currentPeriodEnd.getTime() > now.getTime(),
+  );
+  const pool = valid.length > 0 ? valid : subscriptions;
+  const sorted = [...pool].sort((a, b) => {
+    if (valid.length > 0) {
+      const endDiff = timeValue(b.currentPeriodEnd) - timeValue(a.currentPeriodEnd);
+      if (endDiff !== 0) return endDiff;
+      const statusRank = (s: SubscriptionRecord) => (s.status === 'active' ? 0 : 1);
+      const rankDiff = statusRank(a) - statusRank(b);
+      if (rankDiff !== 0) return rankDiff;
+    } else {
+      const updatedDiff = timeValue(b.updatedAt) - timeValue(a.updatedAt);
+      if (updatedDiff !== 0) return updatedDiff;
+    }
+    const createdDiff = timeValue(b.createdAt) - timeValue(a.createdAt);
+    if (createdDiff !== 0) return createdDiff;
+    return b.id.localeCompare(a.id);
+  });
+  return sorted[0] ?? null;
 }
 
 /**
@@ -176,6 +249,7 @@ export function buildBillingStatus(
 ): BillingStatusResponse {
   return {
     configured: isStripeConfigured(config),
+    configurationError: getBillingConfigurationError(config),
     availableIntervals: getAvailableIntervals(config),
     ...computeEntitlement(subscription, now),
   };
@@ -186,14 +260,22 @@ export function buildBillingStatus(
 /* ------------------------------------------------------------------ */
 
 export interface BillingWebhookStore {
+  /** 在事务内按 stripeSubscriptionId 获取串行锁（含尚不存在的订阅） */
+  lockSubscription(stripeSubscriptionId: string): Promise<void>;
+  /** 读取订阅并锁定该行，配合 lockSubscription 保证并发事件顺序应用 */
   findSubscriptionByStripeId(stripeSubscriptionId: string): Promise<SubscriptionRecord | null>;
-  upsertSubscription(input: SubscriptionUpsert): Promise<void>;
-  updateSubscriptionStatusByStripeId(stripeSubscriptionId: string, status: SubscriptionStatus): Promise<boolean>;
-  saveCustomerId(userId: string, stripeCustomerId: string): Promise<void>;
+  /** 查询本地已登记的 Stripe Customer 归属用户；没有记录返回 null */
+  findCustomerOwner(stripeCustomerId: string): Promise<string | null>;
+  upsertSubscription(input: SubscriptionUpsert, marker: SubscriptionEventMarker): Promise<void>;
+  updateSubscriptionStatusByStripeId(
+    stripeSubscriptionId: string,
+    status: SubscriptionStatus,
+    marker: SubscriptionEventMarker,
+  ): Promise<boolean>;
 }
 
 export interface BillingStore {
-  /** 读取用户最近更新的订阅记录（用于展示状态与权益判断） */
+  /** 读取用户当前代表订阅：优先返回有效订阅，而不是仅看最后更新时间 */
   getLatestSubscription(userId: string): Promise<SubscriptionRecord | null>;
   getCustomerIdForUser(userId: string): Promise<string | null>;
   saveCustomerId(userId: string, stripeCustomerId: string): Promise<void>;
@@ -480,8 +562,7 @@ export interface BillingServiceUser {
 }
 
 function billingConfigFailure(config: BillingConfig): BillingServiceResult<never> | null {
-  if (!config.secretKey) return { ok: false, status: 503, error: 'billing_not_configured' };
-  if (getAvailableIntervals(config).length === 0) return { ok: false, status: 503, error: 'billing_not_configured' };
+  if (!isStripeConfigured(config)) return { ok: false, status: 503, error: 'billing_not_configured' };
   return null;
 }
 
@@ -490,11 +571,13 @@ export async function createBillingCheckout(input: {
   source: BillingSource;
   rawBody: unknown;
   config: BillingConfig;
-  store: Pick<BillingStore, 'getCustomerIdForUser' | 'saveCustomerId'>;
+  store: Pick<BillingStore, 'getLatestSubscription' | 'getCustomerIdForUser' | 'saveCustomerId'>;
   client: Pick<BillingStripeClient, 'createCustomer' | 'createCheckoutSession'>;
+  now?: Date;
 }): Promise<BillingServiceResult<{ url: string }>> {
   const { config } = input;
-  if (!config.secretKey) return { ok: false, status: 503, error: 'billing_not_configured' };
+  const configFailure = billingConfigFailure(config);
+  if (configFailure) return configFailure;
 
   const parsed = validateCheckoutInput(input.rawBody, config);
   if (!parsed.ok) {
@@ -504,6 +587,12 @@ export async function createBillingCheckout(input: {
 
   const locale = resolveRequestLocale(input.user.locale, parsed.value.locale);
   try {
+    // 已有有效 Pro 订阅时拒绝再次创建 Checkout，避免重复扣费；变更方案请走 Customer Portal
+    const current = await input.store.getLatestSubscription(input.user.id);
+    if (computeEntitlement(current, input.now).plan === 'pro') {
+      return { ok: false, status: 409, error: 'already_subscribed' };
+    }
+
     let customerId = await input.store.getCustomerIdForUser(input.user.id);
     if (!customerId) {
       const created = await input.client.createCustomer({
@@ -540,7 +629,8 @@ export async function createBillingPortal(input: {
   client: Pick<BillingStripeClient, 'createPortalSession'>;
 }): Promise<BillingServiceResult<{ url: string }>> {
   const { config } = input;
-  if (!config.secretKey) return { ok: false, status: 503, error: 'billing_not_configured' };
+  const configFailure = billingConfigFailure(config);
+  if (configFailure) return configFailure;
 
   const parsed = validatePortalInput(input.rawBody);
   if (!parsed.ok) return { ok: false, status: 400, error: parsed.error };
@@ -624,6 +714,8 @@ export function verifyStripeSignature(
 export interface StripeEventLike {
   id: string;
   type: string;
+  /** Stripe event.created（Unix 秒），用于同一订阅事件的水位排序 */
+  created: number;
   data: { object: Record<string, unknown> };
 }
 
@@ -631,6 +723,7 @@ export function isStripeEventLike(value: unknown): value is StripeEventLike {
   if (!isPlainObject(value)) return false;
   if (typeof value.id !== 'string' || value.id.length === 0 || value.id.length > 255) return false;
   if (typeof value.type !== 'string' || value.type.length === 0 || value.type.length > 120) return false;
+  if (typeof value.created !== 'number' || !Number.isSafeInteger(value.created) || value.created <= 0) return false;
   if (!isPlainObject(value.data)) return false;
   return isPlainObject(value.data.object);
 }
@@ -696,47 +789,86 @@ export function parseStripeSubscription(object: Record<string, unknown>): Parsed
   };
 }
 
-async function applyStripeEvent(store: BillingWebhookStore, event: StripeEventLike): Promise<void> {
+function eventMarker(event: StripeEventLike): SubscriptionEventMarker {
+  return { eventId: event.id, eventCreated: new Date(event.created * 1000) };
+}
+
+/** 判断事件是否比已应用水位更新：先比较 event.created，再以 event.id 字典序打破同秒平局 */
+export function isNewerSubscriptionEvent(
+  existing: Pick<SubscriptionRecord, 'lastEventCreated' | 'lastEventId'> | null,
+  marker: SubscriptionEventMarker,
+): boolean {
+  if (!existing) return true;
+  if (!existing.lastEventCreated || !existing.lastEventId) return true;
+  const diff = marker.eventCreated.getTime() - existing.lastEventCreated.getTime();
+  if (diff !== 0) return diff > 0;
+  return marker.eventId > existing.lastEventId;
+}
+
+function invoicePeriodEnd(object: Record<string, unknown>): Date | null {
+  const direct = dateFromUnixSeconds(object.period_end);
+  if (direct) return direct;
+  const lines = isPlainObject(object.lines) && Array.isArray(object.lines.data) ? object.lines.data : [];
+  for (const line of lines) {
+    if (!isPlainObject(line) || !isPlainObject(line.period)) continue;
+    const end = dateFromUnixSeconds(line.period.end);
+    if (end) return end;
+  }
+  return null;
+}
+
+async function applyStripeEvent(
+  store: BillingWebhookStore,
+  event: StripeEventLike,
+  config: Pick<BillingConfig, 'prices'>,
+): Promise<void> {
   const object = event.data.object;
+  const marker = eventMarker(event);
 
   switch (event.type) {
     case 'checkout.session.completed': {
       if (typeof object.mode === 'string' && object.mode !== 'subscription') return;
       const metadata = isPlainObject(object.metadata) ? object.metadata : null;
-      const userId =
+      const claimedUserId =
         metadataUserId(object) ??
         (typeof object.client_reference_id === 'string' && object.client_reference_id.length > 0
           ? object.client_reference_id
           : null);
       const customerId = idFrom(object.customer);
       const subscriptionId = idFrom(object.subscription);
+      if (!claimedUserId || !customerId || !subscriptionId) return;
 
-      if (userId && customerId) await store.saveCustomerId(userId, customerId);
-      if (!subscriptionId) return;
-
+      await store.lockSubscription(subscriptionId);
       const existing = await store.findSubscriptionByStripeId(subscriptionId);
-      const resolvedUserId = userId ?? existing?.userId ?? null;
-      if (!resolvedUserId) return;
+      // 已有订阅记录（可能已被更新的 subscription 事件写入）时绝不回退状态，也不推进水位，
+      // 避免 checkout.session.completed 较晚到达时阻塞更早生成的 subscription.created。
+      if (existing) return;
 
-      const interval =
-        metadata && isBillingInterval(metadata.interval) ? metadata.interval : existing?.interval ?? null;
-      const priceId =
-        metadata && typeof metadata.priceId === 'string' && metadata.priceId.length > 0
-          ? metadata.priceId
-          : existing?.priceId ?? null;
-      // Checkout 完成只绑定客户与订阅；真实权益等 subscription.created/updated 写入。
-      const keepExistingStatus = existing && existing.status !== 'incomplete';
-      await store.upsertSubscription({
-        userId: resolvedUserId,
-        stripeCustomerId: customerId ?? existing?.stripeCustomerId ?? null,
-        stripeSubscriptionId: subscriptionId,
-        priceId,
-        plan: 'pro',
-        interval,
-        status: keepExistingStatus ? existing.status : 'incomplete',
-        currentPeriodEnd: existing?.currentPeriodEnd ?? null,
-        cancelAtPeriodEnd: existing?.cancelAtPeriodEnd ?? false,
-      });
+      // Webhook 不新建 Customer 绑定：必须与本地 Checkout 创建时登记的归属一致
+      const owner = await store.findCustomerOwner(customerId);
+      if (!owner || owner !== claimedUserId) return;
+
+      const metaPriceId =
+        metadata && typeof metadata.priceId === 'string' && metadata.priceId.length > 0 ? metadata.priceId : null;
+      const interval = findIntervalForPrice(config, metaPriceId);
+      if (!metaPriceId || !interval) return;
+
+      // Checkout 完成只创建 incomplete 占位记录（不授予 Pro）；真实权益等 subscription.created/updated 写入。
+      // 占位记录使用空水位，保证随后到达（created 可能更早、或同秒）的订阅事件仍能应用。
+      await store.upsertSubscription(
+        {
+          userId: owner,
+          stripeCustomerId: customerId,
+          stripeSubscriptionId: subscriptionId,
+          priceId: metaPriceId,
+          plan: 'pro',
+          interval,
+          status: 'incomplete',
+          currentPeriodEnd: null,
+          cancelAtPeriodEnd: false,
+        },
+        { eventId: '', eventCreated: new Date(0) },
+      );
       return;
     }
 
@@ -745,30 +877,67 @@ async function applyStripeEvent(store: BillingWebhookStore, event: StripeEventLi
     case 'customer.subscription.deleted': {
       const parsed = parseStripeSubscription(object);
       if (!parsed) return;
-      const existing = await store.findSubscriptionByStripeId(parsed.stripeSubscriptionId);
-      const userId = parsed.userId ?? existing?.userId ?? null;
-      if (!userId) return;
 
-      if (parsed.stripeCustomerId) await store.saveCustomerId(userId, parsed.stripeCustomerId);
+      await store.lockSubscription(parsed.stripeSubscriptionId);
+      const existing = await store.findSubscriptionByStripeId(parsed.stripeSubscriptionId);
+      if (!isNewerSubscriptionEvent(existing, marker)) return;
+
+      if (!parsed.stripeCustomerId) return;
+      const owner = await store.findCustomerOwner(parsed.stripeCustomerId);
+      if (!owner) return;
+      const claimedUserId = parsed.userId ?? existing?.userId ?? null;
+      if (!claimedUserId || claimedUserId !== owner) return;
+      if (existing && existing.userId !== owner) return;
+      if (existing?.stripeCustomerId && existing.stripeCustomerId !== parsed.stripeCustomerId) return;
+
+      // 订阅事件只接受服务端白名单 Price ID，防止同 Stripe 账号下其它来源的事件授予 Pro
+      const interval = findIntervalForPrice(config, parsed.priceId);
+      if (!parsed.priceId || !interval) return;
+      const priceId = parsed.priceId;
+
       const deleted = event.type === 'customer.subscription.deleted';
-      await store.upsertSubscription({
-        userId,
-        stripeCustomerId: parsed.stripeCustomerId ?? existing?.stripeCustomerId ?? null,
-        stripeSubscriptionId: parsed.stripeSubscriptionId,
-        priceId: parsed.priceId ?? existing?.priceId ?? null,
-        plan: 'pro',
-        interval: parsed.interval ?? existing?.interval ?? null,
-        status: deleted ? 'canceled' : parsed.status,
-        currentPeriodEnd: parsed.currentPeriodEnd ?? existing?.currentPeriodEnd ?? null,
-        cancelAtPeriodEnd: deleted ? false : parsed.cancelAtPeriodEnd,
-      });
+      await store.upsertSubscription(
+        {
+          userId: owner,
+          stripeCustomerId: parsed.stripeCustomerId,
+          stripeSubscriptionId: parsed.stripeSubscriptionId,
+          priceId,
+          plan: 'pro',
+          interval,
+          status: deleted ? 'canceled' : parsed.status,
+          currentPeriodEnd: parsed.currentPeriodEnd ?? existing?.currentPeriodEnd ?? null,
+          cancelAtPeriodEnd: deleted ? false : parsed.cancelAtPeriodEnd,
+        },
+        marker,
+      );
       return;
     }
 
     case 'invoice.payment_failed': {
       const subscriptionId = idFrom(object.subscription);
       if (!subscriptionId) return;
-      await store.updateSubscriptionStatusByStripeId(subscriptionId, 'past_due');
+
+      await store.lockSubscription(subscriptionId);
+      const existing = await store.findSubscriptionByStripeId(subscriptionId);
+      if (!existing || !isNewerSubscriptionEvent(existing, marker)) return;
+
+      const customerId = idFrom(object.customer);
+      if (!customerId) return;
+      const owner = await store.findCustomerOwner(customerId);
+      if (!owner || owner !== existing.userId) return;
+      if (existing.stripeCustomerId && existing.stripeCustomerId !== customerId) return;
+
+      // 只把仍有效的订阅标记为 past_due；已取消/已恢复（更新水位或更新周期）的订阅不被旧失败事件覆盖
+      if (!isActiveSubscriptionStatus(existing.status)) return;
+      const failedPeriodEnd = invoicePeriodEnd(object);
+      if (
+        failedPeriodEnd &&
+        existing.currentPeriodEnd &&
+        failedPeriodEnd.getTime() < existing.currentPeriodEnd.getTime()
+      ) {
+        return;
+      }
+      await store.updateSubscriptionStatusByStripeId(subscriptionId, 'past_due', marker);
       return;
     }
 
@@ -778,10 +947,11 @@ async function applyStripeEvent(store: BillingWebhookStore, event: StripeEventLi
   }
 }
 
-/** 处理 Stripe Webhook 事件：按 event.id 幂等，返回 processed 或 duplicate */
+/** 处理 Stripe Webhook 事件：按 event.id 幂等，按订阅水位忽略乱序旧事件，返回 processed 或 duplicate */
 export async function handleStripeWebhookEvent(
   store: BillingStore,
   event: StripeEventLike,
+  config: Pick<BillingConfig, 'prices'>,
 ): Promise<'processed' | 'duplicate'> {
-  return store.processWebhookEvent(event.id, event.type, (tx) => applyStripeEvent(tx, event));
+  return store.processWebhookEvent(event.id, event.type, (tx) => applyStripeEvent(tx, event, config));
 }

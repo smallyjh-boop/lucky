@@ -261,6 +261,9 @@ export const subscriptions = pgTable(
     status: text('status').notNull(), // active / trialing / past_due / canceled / incomplete ...
     currentPeriodEnd: timestamp('current_period_end', { withTimezone: true }),
     cancelAtPeriodEnd: boolean('cancel_at_period_end').notNull().default(false),
+    /** 最近一次已应用 Webhook 事件的水位，用于忽略乱序旧事件 */
+    lastEventCreated: timestamp('last_event_created', { withTimezone: true }),
+    lastEventId: text('last_event_id'),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },

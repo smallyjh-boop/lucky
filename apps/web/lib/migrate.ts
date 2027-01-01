@@ -99,9 +99,13 @@ CREATE TABLE IF NOT EXISTS subscriptions (
   status text NOT NULL,
   current_period_end timestamptz,
   cancel_at_period_end boolean NOT NULL DEFAULT false,
+  last_event_created timestamptz,
+  last_event_id text,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS last_event_created timestamptz;
+ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS last_event_id text;
 CREATE UNIQUE INDEX IF NOT EXISTS subscriptions_stripe_subscription_uq ON subscriptions (stripe_subscription_id);
 CREATE INDEX IF NOT EXISTS subscriptions_user_idx ON subscriptions (user_id);
 CREATE INDEX IF NOT EXISTS subscriptions_customer_idx ON subscriptions (stripe_customer_id);

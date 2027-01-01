@@ -40,7 +40,7 @@ export async function POST(request: Request) {
     }
     if (!isStripeEventLike(parsed)) return errorResponse(400, 'invalid_event');
 
-    await handleStripeWebhookEvent(billingStore, parsed);
+    await handleStripeWebhookEvent(billingStore, parsed, config);
     return Response.json({ received: true }, { headers: NO_STORE_HEADERS });
   } catch {
     return serverErrorResponse();

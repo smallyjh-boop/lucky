@@ -1,13 +1,15 @@
 /** 共享订阅与支付：Drizzle / PostgreSQL 实现（用户 Customer 映射、订阅记录、Webhook 幂等） */
-import { desc, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { schema } from '@lucky/db';
-import type {
-  BillingInterval,
-  BillingStore,
-  BillingWebhookStore,
-  SubscriptionRecord,
-  SubscriptionStatus,
-  SubscriptionUpsert,
+import {
+  choosePrimarySubscription,
+  type BillingInterval,
+  type BillingStore,
+  type BillingWebhookStore,
+  type SubscriptionEventMarker,
+  type SubscriptionRecord,
+  type SubscriptionStatus,
+  type SubscriptionUpsert,
 } from '@lucky/api/billing';
 import { db } from './db';
 
@@ -28,23 +30,47 @@ function toRecord(row: SubscriptionRow): SubscriptionRecord {
     status: row.status,
     currentPeriodEnd: row.currentPeriodEnd,
     cancelAtPeriodEnd: row.cancelAtPeriodEnd,
+    lastEventCreated: row.lastEventCreated ?? null,
+    lastEventId: row.lastEventId ?? null,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
 }
 
+function watermarkNewerSql(marker: SubscriptionEventMarker) {
+  return sql`${schema.subscriptions.lastEventCreated} IS NULL
+    OR ${schema.subscriptions.lastEventCreated} < ${marker.eventCreated}
+    OR (${schema.subscriptions.lastEventCreated} = ${marker.eventCreated}
+      AND (${schema.subscriptions.lastEventId} IS NULL OR ${schema.subscriptions.lastEventId} < ${marker.eventId}))`;
+}
+
 function createWebhookStore(executor: Executor): BillingWebhookStore {
   return {
+    async lockSubscription(stripeSubscriptionId) {
+      // 事务级 advisory lock：行尚不存在时也能串行化同一订阅的并发事件
+      await executor.execute(sql`select pg_advisory_xact_lock(hashtextextended(${stripeSubscriptionId}, 0))`);
+    },
+
     async findSubscriptionByStripeId(stripeSubscriptionId) {
       const rows = await executor
         .select()
         .from(schema.subscriptions)
         .where(eq(schema.subscriptions.stripeSubscriptionId, stripeSubscriptionId))
-        .limit(1);
+        .limit(1)
+        .for('update');
       return rows[0] ? toRecord(rows[0]) : null;
     },
 
-    async upsertSubscription(input: SubscriptionUpsert) {
+    async findCustomerOwner(stripeCustomerId) {
+      const rows = await executor
+        .select({ userId: schema.billingCustomers.userId })
+        .from(schema.billingCustomers)
+        .where(eq(schema.billingCustomers.stripeCustomerId, stripeCustomerId))
+        .limit(1);
+      return rows[0]?.userId ?? null;
+    },
+
+    async upsertSubscription(input: SubscriptionUpsert, marker: SubscriptionEventMarker) {
       const now = new Date();
       const values = {
         userId: input.userId,
@@ -56,6 +82,8 @@ function createWebhookStore(executor: Executor): BillingWebhookStore {
         status: input.status,
         currentPeriodEnd: input.currentPeriodEnd,
         cancelAtPeriodEnd: input.cancelAtPeriodEnd,
+        lastEventCreated: marker.eventCreated,
+        lastEventId: marker.eventId,
         updatedAt: now,
       };
       await executor
@@ -72,29 +100,31 @@ function createWebhookStore(executor: Executor): BillingWebhookStore {
             status: values.status,
             currentPeriodEnd: values.currentPeriodEnd,
             cancelAtPeriodEnd: values.cancelAtPeriodEnd,
+            lastEventCreated: values.lastEventCreated,
+            lastEventId: values.lastEventId,
             updatedAt: now,
           },
+          setWhere: watermarkNewerSql(marker),
         });
     },
 
-    async updateSubscriptionStatusByStripeId(stripeSubscriptionId, status: SubscriptionStatus) {
+    async updateSubscriptionStatusByStripeId(stripeSubscriptionId, status: SubscriptionStatus, marker) {
       const rows = await executor
         .update(schema.subscriptions)
-        .set({ status, updatedAt: new Date() })
-        .where(eq(schema.subscriptions.stripeSubscriptionId, stripeSubscriptionId))
+        .set({
+          status,
+          lastEventCreated: marker.eventCreated,
+          lastEventId: marker.eventId,
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(schema.subscriptions.stripeSubscriptionId, stripeSubscriptionId),
+            watermarkNewerSql(marker),
+          ),
+        )
         .returning({ id: schema.subscriptions.id });
       return rows.length > 0;
-    },
-
-    async saveCustomerId(userId, stripeCustomerId) {
-      const now = new Date();
-      await executor
-        .insert(schema.billingCustomers)
-        .values({ userId, stripeCustomerId, updatedAt: now })
-        .onConflictDoUpdate({
-          target: schema.billingCustomers.userId,
-          set: { stripeCustomerId, updatedAt: now },
-        });
     },
   };
 }
@@ -104,10 +134,8 @@ export const billingStore: BillingStore = {
     const rows = await db
       .select()
       .from(schema.subscriptions)
-      .where(eq(schema.subscriptions.userId, userId))
-      .orderBy(desc(schema.subscriptions.updatedAt), desc(schema.subscriptions.createdAt))
-      .limit(1);
-    return rows[0] ? toRecord(rows[0]) : null;
+      .where(eq(schema.subscriptions.userId, userId));
+    return choosePrimarySubscription(rows.map(toRecord));
   },
 
   async getCustomerIdForUser(userId) {
@@ -120,7 +148,14 @@ export const billingStore: BillingStore = {
   },
 
   async saveCustomerId(userId, stripeCustomerId) {
-    await createWebhookStore(db).saveCustomerId(userId, stripeCustomerId);
+    const now = new Date();
+    await db
+      .insert(schema.billingCustomers)
+      .values({ userId, stripeCustomerId, updatedAt: now })
+      .onConflictDoUpdate({
+        target: schema.billingCustomers.userId,
+        set: { stripeCustomerId, updatedAt: now },
+      });
   },
 
   async processWebhookEvent(eventId, type, apply) {
