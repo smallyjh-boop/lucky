@@ -1,7 +1,9 @@
 import { useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { CITIES, computeBazi, type BaziResult } from '@lucky/core';
+import type { SavedReadingInput } from '@lucky/api';
 import { deviceLocale, t } from '../../lib/i18n';
+import { useCurrentReading } from '../../lib/current-reading';
 
 /** 离线排盘：计算核心直接在手机上运行 */
 export default function BaziScreen() {
@@ -11,6 +13,7 @@ export default function BaziScreen() {
   const [gender, setGender] = useState<'male' | 'female'>('male');
   const [result, setResult] = useState<BaziResult | null>(null);
   const [error, setError] = useState(false);
+  const { setCurrent } = useCurrentReading();
 
   function calculate() {
     try {
@@ -18,9 +21,23 @@ export default function BaziScreen() {
       const [h, mi] = time.split(':').map(Number);
       const city = CITIES.find((c) => c.id === cityId)!;
       if (!y || !mo || !d || h === undefined || mi === undefined) throw new Error();
-      setResult(
-        computeBazi({ birth: { year: y, month: mo, day: d, hour: h, minute: mi }, timeZone: city.timeZone, longitude: city.lng, gender }),
-      );
+      const next = computeBazi({
+        birth: { year: y, month: mo, day: d, hour: h, minute: mi },
+        timeZone: city.timeZone,
+        longitude: city.lng,
+        gender,
+      });
+      setResult(next);
+      const reading: SavedReadingInput = {
+        kind: 'bazi',
+        title: `${t.bazi.title} · ${date} ${time}`,
+        locale: deviceLocale,
+        payload: {
+          input: { date, time, cityId, gender },
+          result: next,
+        },
+      };
+      setCurrent(reading);
       setError(false);
     } catch {
       setResult(null);

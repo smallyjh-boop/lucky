@@ -19,7 +19,10 @@ import {
   type ZiHourRule,
 } from '@lucky/core';
 import { format, renderBaziReading, type Locale, type Messages } from '@lucky/content';
+import type { SavedReadingInput } from '@lucky/api';
 import { paren } from '@/lib/format';
+import { authClient } from '@/lib/auth-client';
+import { clearPendingReading, savePendingReading } from '@/lib/pending-reading';
 import { BirthInput, DEFAULT_BIRTH, isValidBirthDate, type BirthValue } from './BirthInput';
 
 const ELEMENT_CLASS: Record<string, string> = { 木: 'el-wood', 火: 'el-fire', 土: 'el-earth', 金: 'el-metal', 水: 'el-water' };
@@ -40,7 +43,13 @@ export function BaziForm({ locale, m }: { locale: Locale; m: Messages }) {
   const [trueSolarTime, setTrueSolarTime] = useState(true);
   const [ziHour, setZiHour] = useState<ZiHourRule>('next-day-at-23');
   const [outcome, setOutcome] = useState<Outcome | null>(null);
+  const [pendingReading, setPendingReading] = useState<SavedReadingInput | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [saveMessage, setSaveMessage] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const { data: session, isPending: sessionPending } = authClient.useSession();
+  const saved = m.saved;
 
   function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -60,11 +69,61 @@ export function BaziForm({ locale, m }: { locale: Locale; m: Messages }) {
         gender,
         options: { trueSolarTime, ziHour },
       });
-      setOutcome({ chart, reading: interpretBazi(chart), lunar: solarToLunar(date.year, date.month, date.day) });
+      const reading = interpretBazi(chart);
+      const lunarDate = solarToLunar(date.year, date.month, date.day);
+      setOutcome({ chart, reading, lunar: lunarDate });
+      const dateStr = `${date.year}-${String(date.month).padStart(2, '0')}-${String(date.day).padStart(2, '0')}`;
+      const timeStr = birth.hourKnown
+        ? `${String(birth.hour).padStart(2, '0')}:${String(birth.minute).padStart(2, '0')}`
+        : '';
+      const nextPending: SavedReadingInput = {
+        kind: 'bazi',
+        title: `${t.title} · ${dateStr}${timeStr ? ` ${timeStr}` : ''}`.trim(),
+        locale,
+        payload: {
+          input: { date: dateStr, time: timeStr, cityId, gender },
+          result: chart,
+          reading,
+          lunar: lunarDate,
+        },
+      };
+      setPendingReading(nextPending);
+      savePendingReading(nextPending);
+      setSaveMessage(null);
+      setSaveError(null);
       setError(null);
     } catch {
       setOutcome(null);
+      setPendingReading(null);
       setError(t.error);
+    }
+  }
+
+  async function saveChart() {
+    if (!pendingReading) return;
+    setSaving(true);
+    setSaveMessage(null);
+    setSaveError(null);
+    try {
+      const res = await fetch('/api/readings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(pendingReading),
+      });
+      if (res.status === 401) {
+        setSaveError(saved.loginRequired);
+        return;
+      }
+      if (!res.ok) {
+        setSaveError(saved.saveFailed);
+        return;
+      }
+      clearPendingReading();
+      setSaveMessage(saved.savedDone);
+    } catch {
+      setSaveError(saved.saveFailed);
+    } finally {
+      setSaving(false);
     }
   }
 
@@ -271,6 +330,20 @@ export function BaziForm({ locale, m }: { locale: Locale; m: Messages }) {
               </li>
             </ul>
           </details>
+
+          {pendingReading && !sessionPending && (
+            <div className="save-row">
+              {session ? (
+                <button type="button" className="button secondary" onClick={saveChart} disabled={saving}>
+                  {saving ? saved.saving : saved.saveCurrent}
+                </button>
+              ) : (
+                <p className="hint">{saved.loginRequired}</p>
+              )}
+              {saveMessage && <p className="hint">{saveMessage}</p>}
+              {saveError && <p className="error">{saveError}</p>}
+            </div>
+          )}
         </section>
       )}
     </>

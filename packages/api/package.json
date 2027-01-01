@@ -5,12 +5,18 @@
   "type": "module",
   "description": "网站、App 与后端共享的接口类型",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./readings": "./src/readings.ts",
+    "./http-security": "./src/http-security.ts",
+    "./mobile-callback": "./src/mobile-callback.ts",
+    "./mobile-auth": "./src/mobile-auth.ts"
   },
   "scripts": {
+    "test": "node --test \"test/**/*.test.ts\"",
     "typecheck": "tsc --noEmit -p ."
   },
   "devDependencies": {
+    "@types/node": "^22.0.0",
     "typescript": "^5.9.0"
   }
 }

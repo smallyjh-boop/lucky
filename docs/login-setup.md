@@ -50,6 +50,31 @@
 - 邮箱不需要真实存在，不发验证邮件
 - 只要 `APP_ENV=production`，测试账号就强制关闭，即使误设了 `ENABLE_TEST_LOGIN=true`。CI 的冒烟测试每次都会检查这一点
 
-## App（后续）
+## App 登录（系统浏览器 + 深链 + 一次性授权码）
 
-App 将使用 Better Auth 的 Expo 插件，复用同一套账号和回调；LINE 还可以接入 LINE SDK 实现一键登录。
+App 复用同一套 Web 登录页和账号（Google / LINE，内网测试版用测试账号），不新增 Google / LINE 的回调地址。流程：
+
+1. App 生成 PKCE `verifier` 和 `challenge = BASE64URL(SHA-256(verifier))`，调用 `POST /api/mobile/auth/start`，提交 `{ redirectUri, codeChallenge, locale, deviceInfo }`，得到 `state` 和 `loginUrl`（指向 `/api/mobile/auth/bind?state=...&bind=...`）。服务端同时生成随机浏览器事务绑定值，数据库只保存它的哈希。`start` 是匿名接口，按客户端 IP 限流（每分钟 10 次）。
+2. App 用系统浏览器 / `expo-web-browser` 的 `openAuthSessionAsync` 打开 `loginUrl`。浏览器先访问 `/api/mobile/auth/bind`，校验 state 与绑定值后写入 `HttpOnly + SameSite=Lax`（HTTPS/生产环境加 `Secure`）的绑定 Cookie `lucky_mobile_auth`，再跳到 `/{locale}/login?mobile=<state>`；用户用 LINE、Google 或测试账号正常登录。
+3. 登录成功后浏览器进入 `GET /{locale}/login/authorize?state=...` 确认页（仅展示，不自动授权）：页面展示当前账号、设备信息与返回地址，并校验浏览器绑定 Cookie，生成与 Cookie 绑定的 CSRF token。用户点击「授权登录该 App」后，表单以 `POST /api/mobile/auth/complete` 提交 `state` 和 `csrf`。服务端校验同源、Cookie 绑定、state（10 分钟有效、只能用一次）、CSRF 与 Web 会话，原子批准并消费 state，生成 2 分钟有效的一次性授权码，再 `303` 跳转到 App 深链 `lucky://auth/callback?code=...&state=...`（内网测试版为 `lucky-lan://auth/callback?...`）。深链里只有短时授权码，**没有**长期会话 token；任何 state/过期/Cookie/CSRF 失败统一返回不泄露细节的错误。
+4. App 收到深链后调用 `POST /api/mobile/auth/exchange`，提交 `{ code, state, verifier }`；服务端原子消费授权码，校验授权请求已获用户批准、PKCE 与 `state`，签发**独立的移动会话 token**（有效期 30 天），返回 `{ token, expiresAt, user }`。授权码只能成功换取一次，换取失败（如 PKCE 不匹配）也会作废；`mobile_auth_codes` 不保存 Web session token，也没有任何明文 token。
+5. App 把 token 和用户信息存入 `expo-secure-store`，调用 API 时带 `Authorization: Bearer <token>`。服务端只保存该 token 的 SHA-256 哈希（`mobile_sessions` 表，绑定 userId、设备信息、过期与撤销时间），与网站 Cookie 会话完全隔离，App 请求不会读取或复用 Better Auth 的 Web 会话 token。
+6. `GET /api/mobile/auth/session` 用于启动时校验移动会话；返回 401 时 App 清除本地安全存储并回到未登录状态。`POST /api/mobile/auth/sign-out` 只把当前移动会话的 `revoked_at` 置为当前时间，**不会**撤销同一账号的 Web 浏览器会话，App 同时清除本地存储。
+
+### 需要的环境变量与配置
+
+- `BETTER_AUTH_URL`（或 `NEXT_PUBLIC_SITE_URL`）：Web 完整地址；App 的 `EXPO_PUBLIC_API_URL` 必须指向同一个服务地址（本地开发用 `http://localhost:3000` 或电脑局域网 IP，正式版用 `https://你的域名`）。
+- `BETTER_AUTH_SECRET`、`DATABASE_URL`：与网页登录相同。
+- `AUTO_MIGRATE=true`：启动时除账号表外，还会自动创建/升级 `saved_readings`（存盘）、`mobile_auth_requests`、`mobile_auth_codes`、`mobile_sessions` 四张表，并补齐指向 Better Auth `"user"(id)` 的外键（`ON DELETE CASCADE`）与索引。迁移是幂等的，并使用 PostgreSQL advisory lock 串行化多个副本同时启动时的迁移。
+- `MOBILE_AUTH_REDIRECT_URIS`（可选）：允许的深链回调地址白名单，逗号分隔。默认 `lucky://auth/callback,lucky-lan://auth/callback`。
+- App 端回调地址由 `apps/mobile/lib/auth.ts` 的 `getRedirectUri()` 决定：优先读取 `EXPO_PUBLIC_MOBILE_REDIRECT_URI`，否则按 `app.config.ts` 的 `scheme` 生成（`APP_VARIANT=production` 为 `lucky://auth/callback`，默认内网测试版为 `lucky-lan://auth/callback`）。自定义 scheme 或使用 Expo Go 时，必须设置 `EXPO_PUBLIC_MOBILE_REDIRECT_URI` 并把同一个地址加入 `MOBILE_AUTH_REDIRECT_URIS`；否则 `start` 会以 `invalid_redirect_uri` 拒绝。
+- App 端深链由 `app.config.ts` 的 `scheme` 自动注册，无需在 Google / LINE 后台额外登记；Expo Go 的 `exp://` 地址不能直接匹配原生白名单。
+- 内网测试版没有 LINE / Google 密钥时，登录页的测试账号表单同样走上述流程（提交后进入 `/login/authorize` 确认页，点击按钮后 POST 到 `/api/mobile/auth/complete`）。
+
+### 存盘接口（需登录）
+
+- `GET /api/readings?limit=&offset=`：分页列出当前账号的排盘记录（按时间倒序）。`limit` 默认 20、上限 100；`offset` 默认 0、上限 100000；返回 `{ readings, nextOffset }`，`nextOffset` 为 `null` 表示没有下一页。
+- `POST /api/readings`：保存排盘记录，请求体 `{ kind, title, payload, locale }`；服务端在解析前限制请求体大小（默认 256KB，超限 413），再校验类型、标题长度、语言和 JSON payload 大小（64K 字符）。Cookie 会话的写请求还会校验 `Origin` 同源。
+- `GET /api/readings/:id`：读取单条记录；只返回属于当前账号的记录，别人的记录返回 404。
+- `DELETE /api/readings/:id`：删除单条记录；同样校验归属权，别人的记录返回 404；Cookie 会话还需通过同源校验。
+- 网页用 Cookie 会话，App 用 `Authorization: Bearer <mobile token>`（独立移动会话），两种方式共用同一套接口与账号数据。未登录时 App 仍可离线排盘，仅保存/读取存盘需要登录。

@@ -5,7 +5,7 @@ import { useState } from 'react';
 import type { Locale, Messages } from '@lucky/content';
 import { authClient } from '@/lib/auth-client';
 
-export function TestLoginForm({ locale, t }: { locale: Locale; t: Messages['auth'] }) {
+export function TestLoginForm({ locale, t, mobile }: { locale: Locale; t: Messages['auth']; mobile?: string }) {
   const [mode, setMode] = useState<'signIn' | 'signUp'>('signIn');
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
@@ -26,7 +26,9 @@ export function TestLoginForm({ locale, t }: { locale: Locale; t: Messages['auth
       setFailed(true);
       return;
     }
-    window.location.href = `/${locale}/me`;
+    window.location.href = mobile
+      ? `/${locale}/login/authorize?state=${encodeURIComponent(mobile)}`
+      : `/${locale}/me`;
   }
 
   return (

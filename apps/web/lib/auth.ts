@@ -5,10 +5,14 @@
  * 内网测试版另有“测试账号”（邮箱 + 密码），见 testLoginEnabled。
  * 账号表（user / session / account / verification）由 Better Auth 管理，
  * AUTO_MIGRATE=true 时在服务启动时自动创建（见 instrumentation.ts）。
+ *
+ * App 端使用独立的移动会话 token（见 /api/mobile/auth/*）：服务端只在
+ * mobile_sessions 表保存 token 哈希，与 Web 浏览器 Cookie 会话完全隔离；
+ * 一次性授权码换取后由 App 存入 SecureStore，不经过深链 URL。
  */
 import { betterAuth } from 'better-auth';
 import { nextCookies } from 'better-auth/next-js';
-import { Pool } from 'pg';
+import { pool } from './db';
 
 const env = process.env;
 
@@ -34,7 +38,7 @@ export const auth = betterAuth({
   appName: 'Lucky',
   baseURL: env.BETTER_AUTH_URL ?? env.NEXT_PUBLIC_SITE_URL ?? 'http://localhost:3000',
   secret: env.BETTER_AUTH_SECRET,
-  database: new Pool({ connectionString: env.DATABASE_URL }),
+  database: pool,
   user: {
     additionalFields: {
       // 界面语言，登录后在网站和 App 之间同步
@@ -65,6 +69,7 @@ export const auth = betterAuth({
       },
     }),
   },
+  // nextCookies 必须放在最后，保证登录响应会写入 Cookie
   plugins: [nextCookies()],
 });
 

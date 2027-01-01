@@ -133,3 +133,98 @@ export const contentPages = pgTable(
   },
   (t) => [uniqueIndex('content_pages_slug_locale_uq').on(t.slug, t.locale)],
 );
+
+const updatedAt = () => timestamp('updated_at', { withTimezone: true }).notNull().defaultNow();
+
+/**
+ * 仅用于外键引用 Better Auth 管理的 "user" 表（文本主键）。
+ * 账号表本身由 Better Auth 创建，不通过此 schema 读写。
+ */
+const authUser = pgTable('user', {
+  id: text('id').primaryKey(),
+});
+
+/** 用户保存的排盘记录（存盘）：三端共用同一个账号，可在网站和 App 之间同步 */
+export const savedReadings = pgTable(
+  'saved_readings',
+  {
+    id: id(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => authUser.id, { onDelete: 'cascade' }),
+    kind: text('kind').notNull(), // bazi / thai-birthday / tarot / siamsi / phone / compatibility
+    title: text('title').notNull(),
+    payload: jsonb('payload').notNull(),
+    locale: text('locale').notNull(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [index('saved_readings_user_created_idx').on(t.userId, t.createdAt)],
+);
+
+/** App 端 Web 登录的待完成请求：state 哈希 + 浏览器绑定哈希 + PKCE challenge + 允许的深链回调地址 */
+export const mobileAuthRequests = pgTable(
+  'mobile_auth_requests',
+  {
+    id: id(),
+    stateHash: text('state_hash').notNull(),
+    browserBindingHash: text('browser_binding_hash').notNull(),
+    redirectUri: text('redirect_uri').notNull(),
+    codeChallenge: text('code_challenge').notNull(),
+    locale: text('locale').notNull(),
+    deviceInfo: text('device_info').notNull().default(''),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    approvedAt: timestamp('approved_at', { withTimezone: true }),
+    approvedByUserId: text('approved_by_user_id').references(() => authUser.id, { onDelete: 'cascade' }),
+    consumedAt: timestamp('consumed_at', { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [uniqueIndex('mobile_auth_requests_state_uq').on(t.stateHash), index('mobile_auth_requests_expires_idx').on(t.expiresAt)],
+);
+
+/** App 端一次性短时授权码：只在用户明确批准后签发，换取独立移动会话后立即作废 */
+export const mobileAuthCodes = pgTable(
+  'mobile_auth_codes',
+  {
+    id: id(),
+    codeHash: text('code_hash').notNull(),
+    stateHash: text('state_hash').notNull(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => authUser.id, { onDelete: 'cascade' }),
+    deviceInfo: text('device_info').notNull().default(''),
+    approvedAt: timestamp('approved_at', { withTimezone: true }).notNull(),
+    redirectUri: text('redirect_uri').notNull(),
+    codeChallenge: text('code_challenge').notNull(),
+    locale: text('locale').notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    consumedAt: timestamp('consumed_at', { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex('mobile_auth_codes_code_uq').on(t.codeHash),
+    index('mobile_auth_codes_expires_idx').on(t.expiresAt),
+    index('mobile_auth_codes_state_idx').on(t.stateHash),
+  ],
+);
+
+/** App 独立移动会话：只保存 token 哈希，绑定用户、设备、过期与撤销时间；与 Web 会话互不影响 */
+export const mobileSessions = pgTable(
+  'mobile_sessions',
+  {
+    id: id(),
+    tokenHash: text('token_hash').notNull(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => authUser.id, { onDelete: 'cascade' }),
+    deviceInfo: text('device_info').notNull().default(''),
+    createdAt: createdAt(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+  },
+  (t) => [
+    uniqueIndex('mobile_sessions_token_uq').on(t.tokenHash),
+    index('mobile_sessions_user_idx').on(t.userId),
+    index('mobile_sessions_expires_idx').on(t.expiresAt),
+  ],
+);

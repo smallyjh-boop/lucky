@@ -82,6 +82,9 @@ check "测试账号会话" 200 "$BASE/api/auth/get-session" -b "$JAR"
 contains "会话包含测试邮箱" "ci@example.com"
 check "登录后可访问我的页面" 200 "$BASE/th/me" -b "$JAR"
 
+# 使用同一隔离数据库和生产模式进程验证独立移动会话和存盘。
+node apps/web/test/mobile-auth-smoke.mjs "$BASE" || fail=1
+
 # 自动建表
 tables=$(PGPASSWORD=ci psql -h localhost -U postgres -tAc "select string_agg(table_name, ',' order by table_name) from information_schema.tables where table_schema='public'")
 for t in account session user verification; do

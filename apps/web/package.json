@@ -6,14 +6,18 @@
     "dev": "next dev --port 3000",
     "build": "next build",
     "start": "next start --port 3000",
+    "test": "node --test test/*.test.mjs",
     "typecheck": "tsc --noEmit",
     "lint": "next lint"
   },
   "dependencies": {
     "@fontsource/noto-sans-thai": "^6.0.1",
+    "@lucky/api": "workspace:*",
     "@lucky/content": "workspace:*",
     "@lucky/core": "workspace:*",
+    "@lucky/db": "workspace:*",
     "better-auth": "^1.6.0",
+    "drizzle-orm": "^0.44.7",
     "next": "^15.5.0",
     "pg": "^8.16.0",
     "react": "19.1.0",
