@@ -59,7 +59,18 @@
 
 需要 Expo 账号、Apple Developer / Google Play 开发者账号以及本机或 CI 的 EAS 登录凭据（`eas login` 或 `EXPO_TOKEN`）。仓库内已去掉示例地址/包名，构建前先配置 EAS 环境变量：
 
-- [ ] 在 `apps/mobile` 执行过 `eas init`，项目已关联 Expo 账号
+- [ ] 在 `apps/mobile` 完成动态配置（`app.config.ts`）下的 EAS 项目关联：
+  - 由于项目使用动态配置 `apps/mobile/app.config.ts`，执行 `eas init`（或关联已有项目 `eas init --id <projectId>`）时 CLI 无法自动改写 `app.config.ts`，需按 CLI 输出的 `projectId` 手工完成配置（二选一）：
+    - **推荐（静态配置合并）**：新建或更新 `apps/mobile/app.json`，写入 `{"expo": {"extra": {"eas": {"projectId": "<你的 EAS projectId>"}}}}`（如需指定账号/组织可同时补充 `"owner": "<你的 Expo 账号或组织名>"`）；`app.config.ts` 会自动合并保留 `config.extra.eas.projectId` 与其他静态字段
+    - **直接写入动态配置**：在 `apps/mobile/app.config.ts` 的 `extra` 中显式补充 `eas: { ...existingEas, projectId: '<你的 EAS projectId>' }`（保留 `...existingExtra` 合并逻辑，不要覆盖其他静态 `extra` 字段）
+  - 校验配置生效（分别检查 `lan` 与 `production` 变体，确认输出中均包含正确的 `extra.eas.projectId`，且 `eas project:info` 能识别到目标项目）：
+
+    ```bash
+    cd apps/mobile
+    APP_VARIANT=lan npx expo config --type public
+    APP_VARIANT=production npx expo config --type public
+    eas project:info
+    ```
 - [ ] EAS 环境变量已配置：
   - `preview` 环境：`EXPO_PUBLIC_API_URL=http://NAS的IP:3000`（供 `lan` profile 使用）
   - `production` 环境：`EXPO_PUBLIC_API_URL=https://你的域名`

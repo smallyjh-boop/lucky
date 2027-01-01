@@ -9,24 +9,38 @@
  */
 import type { ConfigContext, ExpoConfig } from 'expo/config';
 
-const variant = process.env.APP_VARIANT === 'production' ? 'production' : 'lan';
-const isLan = variant === 'lan';
+export default ({ config }: ConfigContext): ExpoConfig => {
+  const variant = process.env.APP_VARIANT === 'production' ? 'production' : 'lan';
+  const isLan = variant === 'lan';
 
-const baseBundleId = (process.env.APP_BUNDLE_ID?.trim() || 'com.lucky.app').replace(/\.lan$/, '');
-const bundleId = isLan ? `${baseBundleId}.lan` : baseBundleId;
-const apiUrl = process.env.EXPO_PUBLIC_API_URL?.trim();
+  const baseBundleId = (process.env.APP_BUNDLE_ID?.trim() || 'com.lucky.app').replace(/\.lan$/, '');
+  const bundleId = isLan ? `${baseBundleId}.lan` : baseBundleId;
+  const apiUrl = process.env.EXPO_PUBLIC_API_URL?.trim();
 
-export default ({ config }: ConfigContext): ExpoConfig => ({
-  ...config,
-  name: isLan ? 'Lucky 测试' : 'Lucky',
-  slug: 'lucky',
-  scheme: isLan ? 'lucky-lan' : 'lucky',
-  version: '0.1.0',
-  orientation: 'portrait',
-  userInterfaceStyle: 'automatic',
-  ios: { bundleIdentifier: bundleId, supportsTablet: false },
-  android: { package: bundleId },
-  plugins: ['expo-router', ...(isLan ? ['./plugins/with-lan-http.js'] : [])],
-  experiments: { typedRoutes: true },
-  extra: apiUrl ? { variant, apiUrl } : { variant },
-});
+  const existingExtra =
+    config.extra && typeof config.extra === 'object' ? config.extra : {};
+  const existingEas =
+    existingExtra.eas && typeof existingExtra.eas === 'object' && !Array.isArray(existingExtra.eas)
+      ? existingExtra.eas
+      : undefined;
+
+  return {
+    ...config,
+    name: isLan ? 'Lucky 测试' : 'Lucky',
+    slug: 'lucky',
+    scheme: isLan ? 'lucky-lan' : 'lucky',
+    version: '0.1.0',
+    orientation: 'portrait',
+    userInterfaceStyle: 'automatic',
+    ios: { ...config.ios, bundleIdentifier: bundleId, supportsTablet: false },
+    android: { ...config.android, package: bundleId },
+    plugins: ['expo-router', ...(isLan ? ['./plugins/with-lan-http.js'] : [])],
+    experiments: { ...config.experiments, typedRoutes: true },
+    extra: {
+      ...existingExtra,
+      ...(existingEas ? { eas: { ...existingEas } } : {}),
+      variant,
+      ...(apiUrl ? { apiUrl } : {}),
+    },
+  };
+};

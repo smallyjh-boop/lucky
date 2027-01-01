@@ -27,6 +27,31 @@ docker compose pull && docker compose up -d     # 更新到最新 :prod
 # 回滚：把 .env 里的 LUCKY_TAG 改成上一个版本号（例如 v1.0.0），再执行上面一行
 ```
 
+## 已有部署切换新镜像
+
+如果服务器此前已按旧配置部署（例如旧版 `docker-compose.yml` 指向旧镜像 `lucky-web`，或 `.env` 未配置 `LUCKY_IMAGE` / `LUCKY_TAG`），直接执行 `docker compose pull` 仍会继续拉取旧镜像，需先按以下步骤切换：
+
+1. **更新编排文件**：用仓库最新的 `deploy/production/docker-compose.yml` 覆盖 `/opt/lucky/docker-compose.yml`，防止旧 compose 继续引用旧镜像地址。
+2. **更新 `.env`**：补充或修改以下两项，确保与工作流实际推送地址一致：
+   - `LUCKY_IMAGE=ghcr.io/<你的 GitHub 用户名>/lucky`（小写）
+   - `LUCKY_TAG=prod`（如需锁定版本则填写具体标签，例如 `v1.0.0`）
+3. **确认 `ghcr.io` 登录与拉取权限**：确认所用 GitHub classic PAT 包含 `read:packages` 权限且对新镜像包有拉取权限；如切换了仓库/账号或凭据失效，先重新登录：
+   ```bash
+   docker login ghcr.io -u <GitHub 用户名>
+   ```
+4. **拉取新镜像并重建容器**：
+   ```bash
+   cd /opt/lucky
+   docker compose pull && docker compose up -d
+   ```
+5. **验证容器镜像版本生效**：
+   ```bash
+   docker compose images web
+   docker inspect --format '{{.Config.Image}} -> {{.Image}}' "$(docker compose ps -q web)"
+   docker compose ps
+   ```
+   确认 `web` 容器运行的是 `ghcr.io/<你的 GitHub 用户名>/lucky:prod`（或目标 `LUCKY_TAG`）且镜像 ID 已更新、服务均为 `running`，并检查 `https://你的域名/api/health` 返回 `{"ok":true,"env":"production",...}`。
+
 ## 检查
 
 - `https://你的域名/api/health` 返回 `{"ok":true,"env":"production",...}`
