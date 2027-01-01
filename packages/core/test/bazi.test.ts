@@ -30,7 +30,7 @@ test('2000-01-01 12:00 北京（钟表时间）：己卯 丙子 戊午 戊午', 
     options: { trueSolarTime: false },
   });
   const p = r.pillars;
-  assert.deepEqual([p.year.name, p.month.name, p.day.name, p.hour.name], ['己卯', '丙子', '戊午', '戊午']);
+  assert.deepEqual([p.year.name, p.month.name, p.day.name, p.hour!.name], ['己卯', '丙子', '戊午', '戊午']);
   assert.equal(r.zodiac, '兔');
   assert.equal(r.dayMaster.stem, '戊');
   assert.equal(r.luck.forward, false, '阴年男命逆排');
@@ -59,10 +59,10 @@ test('子时流派：23:30 出生', () => {
   };
   const nextDay = computeBazi({ ...base, options: { trueSolarTime: false, ziHour: 'next-day-at-23' } });
   assert.equal(nextDay.pillars.day.name, '己未');
-  assert.equal(nextDay.pillars.hour.name, '甲子');
+  assert.equal(nextDay.pillars.hour!.name, '甲子');
   const split = computeBazi({ ...base, options: { trueSolarTime: false, ziHour: 'split' } });
   assert.equal(split.pillars.day.name, '戊午');
-  assert.equal(split.pillars.hour.name, '甲子');
+  assert.equal(split.pillars.hour!.name, '甲子');
 });
 
 test('真太阳时：曼谷经度 100.5°，比东七区标准时慢约 18 分钟，再加均时差', () => {

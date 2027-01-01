@@ -30,17 +30,19 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 22
-          # 还没有 pnpm-lock.yaml，先关闭缓存；提交锁文件后可删掉这一行并去掉 --no-frozen-lockfile
-          package-manager-cache: false
-      - run: pnpm install --no-frozen-lockfile --filter "./packages/**" --filter web
+      - run: pnpm install --frozen-lockfile
       - name: 计算核心与文案测试
         run: |
           set -o pipefail
           pnpm --filter "./packages/**" test 2>&1 | tee test.log
-      - name: 类型检查
+      - name: 全仓类型检查
         run: |
           set -o pipefail
-          { pnpm --filter web exec tsc --noEmit && pnpm --filter @lucky/db typecheck; } 2>&1 | tee typecheck.log
+          pnpm typecheck 2>&1 | tee typecheck.log
+      - name: 全仓 Lint
+        run: |
+          set -o pipefail
+          pnpm lint 2>&1 | tee lint.log
       - name: 构建网站
         run: |
           set -o pipefail
@@ -68,7 +70,7 @@ jobs:
       - name: 回传失败日志
         if: failure()
         run: |
-          for f in test.log typecheck.log build.log smoke.log; do
+          for f in test.log typecheck.log lint.log build.log smoke.log; do
             [ -f "$f" ] || continue
             body=$(tail -n 60 "$f" | sed -e 's/%/%25/g' -e 's/\r/%0D/g' | awk '{printf "%s%%0A", $0}')
             echo "::error title=${f}::${body}"
