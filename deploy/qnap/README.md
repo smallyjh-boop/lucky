@@ -4,18 +4,22 @@
 
 - 登录方式：测试账号（邮箱 + 密码）。Google 和 LINE 要求 https 域名作回调，内网无法使用，留给正式版
 - 全站 `noindex`，页面顶部有测试版提示
-- 代码合并到 `main` 后，GitHub 自动构建 `:staging` 镜像，NAS 上的 watchtower 约 10 分钟内自动更新
+- 代码合并到 `main` 后，GitHub 自动构建 `ghcr.io/<owner>/lucky:staging` 镜像（`<owner>` 即仓库所有者，小写），NAS 上的 watchtower 约 10 分钟内自动更新
 
-> 完整的分步教程见 [docs/setup-guide.md](../../docs/setup-guide.md) 第一部分。
+> 完整的分步教程与 Variables/Secrets 清单见 [docs/setup-guide.md](../../docs/setup-guide.md) 第一部分。
 
 ## 步骤摘要
 
 1. 路由器里给 NAS 固定 IP，例如 `192.168.1.100`
 2. GitHub 仓库 → Settings → Secrets and variables → Actions → Variables：添加 `LAN_URL` = `http://192.168.1.100:3000`，然后手动运行一次“构建测试版镜像”
-3. NAS 安装 Container Station 3.x，开启 SSH
-4. 建目录 `/share/Container/lucky-staging`，放入本目录的 `docker-compose.yml` 和 `.env.example`，复制为 `.env` 并填写
-5. 登录镜像仓库：`export DOCKER_CONFIG=/share/Container/lucky-staging/.docker && docker login ghcr.io -u <GitHub 用户名>`（密码是 `read:packages` 令牌）
-6. 启动：`docker compose pull && docker compose up -d`
+3. 在 GitHub 生成只读拉镜像令牌（classic PAT，仅 `read:packages`）；NAS 会用它在 `docker login ghcr.io`
+4. NAS 安装 Container Station 3.x，开启 SSH
+5. 建目录 `/share/Container/lucky-staging`，放入本目录的 `docker-compose.yml` 和 `.env.example`，复制为 `.env` 并填写
+   - `LUCKY_IMAGE=ghcr.io/<你的 GitHub 用户名>/lucky`（小写，必须与工作流推送地址一致）
+   - `LUCKY_TAG=staging`
+   - `NEXT_PUBLIC_SITE_URL` 与仓库变量 `LAN_URL` 相同
+6. 登录镜像仓库：`export DOCKER_CONFIG=/share/Container/lucky-staging/.docker && docker login ghcr.io -u <GitHub 用户名>`（密码是 `read:packages` 令牌）
+7. 启动：`docker compose pull && docker compose up -d`
 
 ## 检查
 

@@ -4,16 +4,19 @@
     "development": {
       "developmentClient": false,
       "distribution": "internal",
-      "env": { "APP_VARIANT": "lan", "EXPO_PUBLIC_API_URL": "http://192.168.1.100:3000" }
+      "environment": "development",
+      "env": { "APP_VARIANT": "lan" }
     },
     "lan": {
       "distribution": "internal",
       "android": { "buildType": "apk" },
-      "env": { "APP_VARIANT": "lan", "EXPO_PUBLIC_API_URL": "http://192.168.1.100:3000" }
+      "environment": "preview",
+      "env": { "APP_VARIANT": "lan" }
     },
     "production": {
       "autoIncrement": true,
-      "env": { "APP_VARIANT": "production", "EXPO_PUBLIC_API_URL": "https://example.com" }
+      "environment": "production",
+      "env": { "APP_VARIANT": "production" }
     }
   },
   "submit": { "production": {} }
