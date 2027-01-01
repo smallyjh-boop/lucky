@@ -35,8 +35,8 @@ Lucky 分两套环境，都**不需要 Cloudflare 隧道或任何内网穿透**�
 
 | 类型 | 名称 | 在哪里配置 | 用途 |
 | --- | --- | --- | --- |
-| GitHub Actions Variable | `LAN_URL` | 仓库 Settings → Secrets and variables → Actions → Variables | 内网测试版构建参数 `NEXT_PUBLIC_SITE_URL`，例如 `http://192.168.1.100:3000`。建议配置；未配置时工作流不会失败，会打印 warning 并回退使用该示例默认地址 |
-| GitHub Actions Variable | `PROD_URL` | 同上 | 正式版构建参数 `NEXT_PUBLIC_SITE_URL`，例如 `https://你的域名`。**正式上线前必须配置**；未配置时工作流不会失败，会打印 warning 并回退使用占位地址 `https://lucky.example.com`（镜像会嵌入该占位地址） |
+| GitHub Actions Variable | `LAN_URL` | 仓库 Settings → Secrets and variables → Actions → Variables | 内网测试版构建参数 `NEXT_PUBLIC_SITE_URL`，例如 `http://192.168.1.100:3000`。建议配置；未配置时工作流不会失败，会打印 warning 并回退使用该示例默认地址，仅影响构建期站点 URL（canonical、sitemap 等） |
+| GitHub Actions Variable | `PROD_URL` | 同上 | 正式版构建参数 `NEXT_PUBLIC_SITE_URL`，例如 `https://你的域名`。**正式上线前必须配置**；未配置时工作流不会失败，会打印 warning 并回退使用占位地址 `https://lucky.example.com`，构建期站点 URL（canonical、sitemap 等）会使用该占位地址，运行时登录/跳转由 `BETTER_AUTH_URL` 等运行时配置决定 |
 | GitHub Actions Secret | `GITHUB_TOKEN`（自动提供） | 无需手动创建 | 工作流登录 ghcr.io 并推送镜像；仓库 Settings → Actions → General 需允许 workflow 写入 packages（默认已允许） |
 | GHCR 拉取凭据 | Personal access token（classic），仅勾选 `read:packages` | 在 NAS/服务器上手动 `docker login ghcr.io` | 拉取私有镜像，不是 GitHub Actions Secret |
 
@@ -64,7 +64,7 @@ Lucky 分两套环境，都**不需要 Cloudflare 隧道或任何内网穿透**�
    - Value：`http://192.168.1.100:3000`（不要以 `/` 结尾）
    - 以前设过 `STAGING_URL` 的可以删掉
    - 也可以用命令行设置：`gh variable set LAN_URL --body http://192.168.1.100:3000`
-   - 未配置 `LAN_URL` 时“构建测试版镜像”不会失败，而是在日志中打印 warning，并回退使用示例默认值 `http://192.168.1.100:3000`；NAS 实际 IP 不是这个时请务必配置，否则页面链接会指向示例地址
+   - 未配置 `LAN_URL` 时“构建测试版镜像”不会失败，而是在日志中打印 warning，并回退使用示例默认值 `http://192.168.1.100:3000`；该值仅用于构建期站点 URL（canonical、hreflang、sitemap、robots 等），运行时登录/跳转由部署环境的 `BETTER_AUTH_URL` 等运行时配置决定。NAS 实际 IP 不是这个时仍建议配置，避免构建期站点 URL 指向示例地址
 2. **Actions** → 左侧 **构建测试版镜像** → **Run workflow**，等绿色对勾（约 3 分钟）。工作流会推送 `ghcr.io/<GITHUB_REPO_OWNER>/lucky:staging` 和 `:<commit-sha>` 标签
 
 ## 1.3 NAS 准备
@@ -141,7 +141,7 @@ docker compose ps
 
 ## 2.2 GitHub 设置正式网址并构建镜像
 
-1. **Settings** → **Secrets and variables** → **Actions** → **Variables** → 新建 `PROD_URL` = `https://你的域名`（或执行 `gh variable set PROD_URL --body https://你的域名`）。正式上线前必须配置：未配置时工作流不会失败，会打印 warning 并回退使用占位地址 `https://lucky.example.com`，镜像会嵌入该占位地址，正式环境无法正常登录/跳转，必须配置后重新构建
+1. **Settings** → **Secrets and variables** → **Actions** → **Variables** → 新建 `PROD_URL` = `https://你的域名`（或执行 `gh variable set PROD_URL --body https://你的域名`）。正式上线前必须配置：未配置时工作流不会失败，会打印 warning 并回退使用占位地址 `https://lucky.example.com`，构建期生成的站点 URL（canonical、hreflang、sitemap、robots 等）会使用该占位地址；运行时登录与页面跳转地址由部署环境的运行时配置决定（正式 compose 通过 `SITE_DOMAIN` 设置 `BETTER_AUTH_URL=https://${SITE_DOMAIN}`，不依赖该构建参数）。上线前请配置 `PROD_URL` 后重新构建并部署
 2. 构建正式版镜像，两种方式任选：
    - **Actions** → **构建正式版镜像** → **Run workflow**（产出 `:prod` 和 `:prod-<sha7>`）
    - 推送版本标签：`git tag v1.0.0 && git push origin v1.0.0`（产出 `:prod`、`:v1.0.0`、`:prod-<sha7>`，镜像构建成功后自动创建同名 GitHub Release）
@@ -304,13 +304,13 @@ App 内的 LINE/Google 登录和订阅支付会在后续版本加入，复用正
 | 现象 | 原因和解决 |
 | --- | --- |
 | 内网打不开网站 | 电脑/手机要连同一个局域网；`docker compose ps` 看 web 是否 running |
-| 内网版页面里的链接是 `localhost` 或旧 IP | `LAN_URL` 没设（此时工作流日志有 warning 并回退到 `http://192.168.1.100:3000`）或 IP 变了：配置/修改仓库变量 `LAN_URL` 后重新运行“构建测试版镜像” |
-| 内网版测试账号登录后又回到登录页 | 访问地址和 `NEXT_PUBLIC_SITE_URL` 不一致（例如用了主机名），改用 IP 访问 |
+| 内网版页面里的链接、canonical 或 sitemap 是 `localhost` 或旧 IP | `LAN_URL` 没设（此时工作流日志有 warning 并回退到 `http://192.168.1.100:3000`，影响构建期站点 URL）或 IP 变了：配置/修改仓库变量 `LAN_URL` 后重新运行“构建测试版镜像”；运行时登录/跳转地址以 NAS `.env` 的 `BETTER_AUTH_URL`/`NEXT_PUBLIC_SITE_URL` 为准 |
+| 内网版测试账号登录后又回到登录页 | 访问地址和 NAS `.env` 的 `BETTER_AUTH_URL`（默认取 `NEXT_PUBLIC_SITE_URL`）不一致（例如用了主机名），改用 IP 访问并确保 `.env` 中地址与访问地址一致 |
 | 测试账号注册失败 | 密码少于 8 位，或这个邮箱已经注册过 |
 | `docker compose pull` 报 `unauthorized` | NAS 上没先 `export DOCKER_CONFIG=...` 再登录；或令牌没有 `read:packages` 权限 |
 | 重启 NAS 后不自动更新 | 检查 `/share/Container/lucky-staging/.docker/config.json` 是否存在，不存在就重新登录 |
 | 正式版证书申请失败 | DNS 还没生效（`ping 你的域名` 看是否是服务器 IP）；80/443 端口没放行；Cloudflare 代理没关 |
-| 正式版页面跳转到 `https://lucky.example.com` 或日志提示 `PROD_URL` 未配置 | 未配置仓库变量 `PROD_URL`，工作流回退使用了占位地址：按 2.2 配置 `PROD_URL`（`gh variable set PROD_URL --body https://你的域名` 或 Settings → Variables）后重新构建并部署 |
+| 构建日志提示 `PROD_URL` 未配置，或正式版 canonical/sitemap/robots 中出现 `https://lucky.example.com` | 未配置仓库变量 `PROD_URL`，工作流回退使用了占位地址，仅影响构建期生成的站点 URL（运行时登录/跳转由 `BETTER_AUTH_URL` 等运行时配置决定）；按 2.2 配置 `PROD_URL`（`gh variable set PROD_URL --body https://你的域名` 或 Settings → Variables）后重新构建并部署 |
 | Google 报 `redirect_uri_mismatch` | 重定向 URI 要和 `https://你的域名/api/auth/callback/google` 逐字一致，没有末尾 `/` |
 | LINE 报 `Invalid redirect_uri` | LINE Login 标签页的 Callback URL 没填对 |
 | 只有自己能用 LINE 登录 | 渠道还是 Developing：在 Roles 加测试人员，或切换为 Published |
