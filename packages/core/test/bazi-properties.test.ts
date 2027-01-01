@@ -74,7 +74,7 @@ test('时柱：一天 12 个时辰依次排列，且时干由日干决定（五�
       gender: 'male',
       options: { trueSolarTime: false },
     });
-    names.push(r.pillars.hour.name);
+    names.push(r.pillars.hour!.name);
   }
   for (let i = 1; i < names.length; i++) {
     assert.equal((indexOf(names[i]!) - indexOf(names[i - 1]!) + 60) % 60, 1, names.join(' '));
